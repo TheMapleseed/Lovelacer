@@ -1,8 +1,8 @@
-//! Fault classification for heal decisions.
+//! Fault classification for heal decisions (Ada predefined exceptions + host faults).
 
 use std::fmt;
 
-/// Kind of fault observed by a strategy.
+/// Kind of fault observed by a strategy or host check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FaultKind {
     /// Explicit fault reported by the unit (contract failure, soft error).
@@ -17,6 +17,40 @@ pub enum FaultKind {
     Panic,
     /// Checkpoint restore or integrity check failed.
     RecoveryFailed,
+    /// Ada ``Constraint_Error`` — range / discriminant / subtype violation.
+    ConstraintError,
+    /// Ada ``Program_Error`` — erroneous execution / misuse of language rules.
+    ProgramError,
+    /// Ada ``Storage_Error`` — allocation / stack / storage exhaustion.
+    StorageError,
+    /// Ada ``Tasking_Error`` — task communication / activation failure.
+    TaskingError,
+}
+
+impl FaultKind {
+    /// Whether this kind maps to an Ada predefined exception class.
+    pub fn is_ada_predefined(self) -> bool {
+        matches!(
+            self,
+            Self::ConstraintError | Self::ProgramError | Self::StorageError | Self::TaskingError
+        )
+    }
+
+    /// Stable short name for telemetry / KDL / C ABI surfaces.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reported => "reported",
+            Self::NonZeroExit(_) => "non_zero_exit",
+            Self::SignalExit(_) => "signal_exit",
+            Self::UnexpectedDeath => "unexpected_death",
+            Self::Panic => "panic",
+            Self::RecoveryFailed => "recovery_failed",
+            Self::ConstraintError => "constraint_error",
+            Self::ProgramError => "program_error",
+            Self::StorageError => "storage_error",
+            Self::TaskingError => "tasking_error",
+        }
+    }
 }
 
 impl fmt::Display for FaultKind {
@@ -28,6 +62,10 @@ impl fmt::Display for FaultKind {
             Self::UnexpectedDeath => write!(f, "unexpected death"),
             Self::Panic => write!(f, "panic"),
             Self::RecoveryFailed => write!(f, "recovery failed"),
+            Self::ConstraintError => write!(f, "Constraint_Error"),
+            Self::ProgramError => write!(f, "Program_Error"),
+            Self::StorageError => write!(f, "Storage_Error"),
+            Self::TaskingError => write!(f, "Tasking_Error"),
         }
     }
 }
@@ -53,6 +91,26 @@ impl Fault {
     /// Explicit unit-reported fault.
     pub fn reported(message: impl Into<String>) -> Self {
         Self::new(FaultKind::Reported, message)
+    }
+
+    /// Ada ``Constraint_Error``.
+    pub fn constraint_error(message: impl Into<String>) -> Self {
+        Self::new(FaultKind::ConstraintError, message)
+    }
+
+    /// Ada ``Program_Error``.
+    pub fn program_error(message: impl Into<String>) -> Self {
+        Self::new(FaultKind::ProgramError, message)
+    }
+
+    /// Ada ``Storage_Error``.
+    pub fn storage_error(message: impl Into<String>) -> Self {
+        Self::new(FaultKind::StorageError, message)
+    }
+
+    /// Ada ``Tasking_Error``.
+    pub fn tasking_error(message: impl Into<String>) -> Self {
+        Self::new(FaultKind::TaskingError, message)
     }
 }
 

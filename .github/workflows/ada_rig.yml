@@ -1,0 +1,25 @@
+name: ada_rig
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ada-featureset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Ada featureset rig (active)
+        run: cargo test -p lovelacer --test ada_rig
+      - name: Featureset summary
+        run: cargo test -p lovelacer --test ada_rig print_featureset_summary -- --nocapture
+      - name: Coverage report
+        run: cargo test -p lovelacer --test ada_rig g4_checklist_to_test_coverage_report -- --nocapture
+      - name: List backlog scaffolds
+        run: cargo test -p lovelacer --test ada_rig -- --list | tee /tmp/ada_rig_list.txt
+      - name: Backlog count
+        run: |
+          ignored="$(rg -c '#[ignore]' crates/lovelacer/tests/ada_rig_mods crates/lovelacer/tests/ada_rig.rs || true)"
+          echo "ignored_scaffold_attrs=${ignored}"

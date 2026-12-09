@@ -2,6 +2,8 @@
 
 use crate::config::{EngineConfig, StrategyKind, TerminalPolicy, load_kdl};
 use crate::error::{Error, Result};
+use crate::fault_history::{RecordFaultParams, record_fault};
+use crate::mode::{ModeRequest, SystemMode, request_mode};
 use crate::self_heal::{SelfHealConfig, SelfHealReport, run_self_heal};
 use crate::strategy::{
     FaultEvent, HealContext, HealStrategy, StrategyOutcome, StrategyRegistry, SubprocessSupervisor,
@@ -268,6 +270,10 @@ impl Engine {
                     });
                 }
                 StrategyOutcome::Faulted(fault) => {
+                    record_fault(RecordFaultParams {
+                        unit: ctx.unit.as_str(),
+                        fault: &fault,
+                    });
                     strategy.on_fault(FaultEvent {
                         ctx: &mut ctx,
                         fault: &fault,
@@ -308,10 +314,16 @@ impl Engine {
                 unit: args.ctx.unit.0.clone(),
                 detail,
             }),
-            TerminalPolicy::Degrade => Ok(RunOutcome::Degraded {
-                restarts: args.ctx.restart_count,
-                detail,
-            }),
+            TerminalPolicy::Degrade => {
+                let _ = request_mode(ModeRequest {
+                    mode: SystemMode::Degraded,
+                    allow_upgrade: false,
+                });
+                Ok(RunOutcome::Degraded {
+                    restarts: args.ctx.restart_count,
+                    detail,
+                })
+            }
         }
     }
 }

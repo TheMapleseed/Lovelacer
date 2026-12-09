@@ -1,7 +1,7 @@
-//! F1 partial active; F2–F5 ignored scaffolds.
+//! F1/F5 active; F2–F4 ignored scaffolds.
 
 #[test]
-fn f1_workspace_lint_artifacts_exist() {
+fn f1_workspace_lint_configs_exist() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(root.join("rustfmt.toml").exists());
     assert!(root.join("clippy.toml").exists());
@@ -26,7 +26,14 @@ fn f4_formal_subset() {
 }
 
 #[test]
-#[ignore = "Ada featureset F5: CI ada_rig backlog report not implemented"]
 fn f5_ci_backlog_report() {
-    panic!("wire CI matrix for ada_rig + ignored backlog report");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = root.join(".github/workflows/ada_rig.yml");
+    assert!(
+        workflow.exists(),
+        "expected .github/workflows/ada_rig.yml for CI ada_rig"
+    );
+    let body = std::fs::read_to_string(&workflow).expect("read ada_rig workflow");
+    assert!(body.contains("ada_rig"));
+    assert!(body.contains("print_featureset_summary") || body.contains("g4_checklist"));
 }

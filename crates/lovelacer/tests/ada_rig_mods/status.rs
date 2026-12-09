@@ -102,17 +102,17 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::A5,
         title: "constrained subtypes",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A6,
         title: "Old/Result contract values",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A7,
         title: "contract cases",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A8,
@@ -122,42 +122,42 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::A9,
         title: "quantified predicates",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::B1,
         title: "generic Fault model",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::B2,
         title: "Constraint_Error",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::B3,
         title: "Program_Error",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::B4,
         title: "Storage_Error",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::B5,
         title: "Tasking_Error",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::B6,
         title: "structured handlers + cleanup",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::B7,
         title: "Controlled types",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C1,
@@ -177,12 +177,12 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::C4,
         title: "in-process supervised tasks",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C5,
         title: "protected objects",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C6,
@@ -192,7 +192,7 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::C7,
         title: "timed entry calls",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C8,
@@ -222,27 +222,27 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::D5,
         title: "recovery blocks",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::D6,
         title: "N-version execution",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::D7,
         title: "periodic health monitors",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::D8,
         title: "fault history / telemetry",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::D9,
         title: "mode management",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::E1,
@@ -292,7 +292,7 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::F5,
         title: "CI ada_rig + backlog report",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Partial,
     },
     FeatureRow {
         id: FeatureId::G1,
@@ -307,12 +307,262 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::G3,
         title: "ignored scaffolds for todos",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::G4,
         title: "checklist→test coverage report",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
+    },
+];
+
+/// Maps checklist ids to their primary ada_rig test path.
+#[derive(Debug, Clone, Copy)]
+pub struct CoverageLink {
+    /// Checklist id.
+    pub id: FeatureId,
+    /// Rust test path inside the ``ada_rig`` binary.
+    pub test_path: &'static str,
+    /// Whether the linked test is still ``#[ignore]``.
+    pub ignored: bool,
+}
+
+/// Checklist id → primary test coverage map (G3/G4).
+pub const COVERAGE_MAP: &[CoverageLink] = &[
+    CoverageLink {
+        id: FeatureId::A1,
+        test_path: "contracts::a1_a4_precondition_recovery_path",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::A2,
+        test_path: "contracts::a2_a3_postcondition_and_invariant",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::A3,
+        test_path: "contracts::a2_a3_postcondition_and_invariant",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::A4,
+        test_path: "contracts::a1_a4_precondition_recovery_path",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::A5,
+        test_path: "contracts::a5_constrained_subtype_range",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::A6,
+        test_path: "contracts::a6_old_and_result_values",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::A7,
+        test_path: "contracts::a7_contract_cases",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::A8,
+        test_path: "contracts::a8_class_wide_contracts",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::A9,
+        test_path: "contracts::a9_quantified_predicates",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::B1,
+        test_path: "faults::b1_generic_fault_model",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::B2,
+        test_path: "faults::b2_constraint_error",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::B3,
+        test_path: "faults::b3_program_error",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::B4,
+        test_path: "faults::b4_storage_error",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::B5,
+        test_path: "faults::b5_tasking_error",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::B6,
+        test_path: "faults::b6_structured_handlers",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::B7,
+        test_path: "faults::b7_controlled_types",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::C1,
+        test_path: "tasking::c1_c2_subprocess_in_process_restart_budget",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::C2,
+        test_path: "tasking::c1_c2_subprocess_in_process_restart_budget",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::C3,
+        test_path: "tasking::c3_restart_window_rate_limit",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::C4,
+        test_path: "tasking::c4_in_process_supervised_tasks",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::C5,
+        test_path: "tasking::c5_protected_objects",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::C6,
+        test_path: "tasking::c6_abort_atc",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::C7,
+        test_path: "tasking::c7_timed_entry_calls",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::C8,
+        test_path: "tasking::c8_ravenscar_subset",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::D1,
+        test_path: "fdir::d1_kill_restart_in_process",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D2,
+        test_path: "fdir::d2_checkpoint_rollback",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D3,
+        test_path: "fdir::d3_binary_integrity",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D4,
+        test_path: "fdir::d4_self_heal_image",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D5,
+        test_path: "fdir::d5_recovery_blocks",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D6,
+        test_path: "fdir::d6_n_version",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D7,
+        test_path: "fdir::d7_health_monitors",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D8,
+        test_path: "fdir::d8_fault_history",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::D9,
+        test_path: "fdir::d9_mode_management",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::E1,
+        test_path: "host_surface::e1_rust_builder_api",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::E2,
+        test_path: "host_surface::e2_c_header_present",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::E3,
+        test_path: "host_surface::e3_ada_binding",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::E4,
+        test_path: "host_surface::e4_kdl_config_parse",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::E5,
+        test_path: "host_surface::e5_full_host_examples",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::F1,
+        test_path: "assurance::f1_workspace_lint_configs_exist",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::F2,
+        test_path: "assurance::f2_no_std_core",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::F3,
+        test_path: "assurance::f3_static_pools",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::F4,
+        test_path: "assurance::f4_formal_subset",
+        ignored: true,
+    },
+    CoverageLink {
+        id: FeatureId::F5,
+        test_path: "assurance::f5_ci_backlog_report",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::G1,
+        test_path: "g1_feature_matrix_is_complete_and_unique",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::G2,
+        test_path: "g2_implemented_sections_are_linked",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::G3,
+        test_path: "g3_todo_rows_have_ignore_scaffolds_documented",
+        ignored: false,
+    },
+    CoverageLink {
+        id: FeatureId::G4,
+        test_path: "g4_checklist_to_test_coverage_report",
+        ignored: false,
     },
 ];
 

@@ -41,22 +41,22 @@ A. Contracts (Ada 2012 DbC)
 * [partial] ``A2`` Postcondition hooks — basic ``UnitContract::postcondition``
 * [partial] ``A3`` Invariants — basic unit invariant fn (not type invariants)
 * [partial] ``A4`` Recovery handlers — ``UnitContract::recovery``
-* [todo] ``A5`` Constrained subtypes / range predicates
-* [todo] ``A6`` ``'Old`` / ``'Result`` style contract values
-* [todo] ``A7`` Contract cases (disjoint requirement sets)
+* [done] ``A5`` Constrained subtypes / range predicates (``RangeI64`` / ``RangeU64``)
+* [done] ``A6`` ``'Old`` / ``'Result`` style contract values
+* [done] ``A7`` Contract cases (disjoint requirement sets)
 * [todo] ``A8`` Class-wide / interface contracts
-* [todo] ``A9`` Quantified expressions in predicates
+* [done] ``A9`` Quantified expressions in predicates
 
 B. Runtime checks and faults
 ----------------------------
 
-* [partial] ``B1`` Generic ``Fault`` / ``FaultKind`` model
-* [todo] ``B2`` Ada-shaped taxonomy: ``Constraint_Error``
-* [todo] ``B3`` ``Program_Error``
-* [todo] ``B4`` ``Storage_Error``
-* [todo] ``B5`` ``Tasking_Error``
-* [todo] ``B6`` Structured handlers with cleanup ordering
-* [todo] ``B7`` Controlled types (``Initialize`` / ``Adjust`` / ``Finalize``)
+* [done] ``B1`` Generic ``Fault`` / ``FaultKind`` model
+* [done] ``B2`` Ada-shaped taxonomy: ``Constraint_Error``
+* [done] ``B3`` ``Program_Error``
+* [done] ``B4`` ``Storage_Error``
+* [done] ``B5`` ``Tasking_Error``
+* [done] ``B6`` Structured handlers with cleanup ordering (``ScopeGuard``)
+* [done] ``B7`` Controlled types (``Initialize`` / ``Adjust`` / ``Finalize``)
 
 C. Tasking and protected objects
 --------------------------------
@@ -64,10 +64,10 @@ C. Tasking and protected objects
 * [partial] ``C1`` Process-level isolation (subprocess supervisor)
 * [partial] ``C2`` Restart budget + terminal policies
 * [partial] ``C3`` Restart rate window (OTP-style)
-* [todo] ``C4`` In-process supervised tasks
-* [todo] ``C5`` Protected objects (mutual exclusion + entries)
+* [done] ``C4`` In-process supervised tasks
+* [done] ``C5`` Protected objects (mutual exclusion + entries)
 * [todo] ``C6`` Abort / ATC (asynchronous transfer of control)
-* [todo] ``C7`` Timed entry calls / selective accepts
+* [done] ``C7`` Timed entry calls / selective accepts
 * [todo] ``C8`` Ravenscar-profile subset
 
 D. Recovery and FDIR patterns
@@ -77,11 +77,11 @@ D. Recovery and FDIR patterns
 * [done] ``D2`` Checkpoint / rollback
 * [done] ``D3`` Binary integrity restore
 * [done] ``D4`` Self-heal of on-disk image/config
-* [todo] ``D5`` Randell recovery blocks (primary + alternates + acceptance)
-* [todo] ``D6`` N-version execution
-* [todo] ``D7`` Periodic health monitors
-* [todo] ``D8`` Fault history / telemetry log
-* [todo] ``D9`` Mode management (nominal / degraded / safe)
+* [done] ``D5`` Randell recovery blocks (primary + alternates + acceptance)
+* [done] ``D6`` N-version execution
+* [done] ``D7`` Periodic health monitors
+* [done] ``D8`` Fault history / telemetry log
+* [done] ``D9`` Mode management (nominal / degraded / safe)
 
 E. Host and language surfaces
 -----------------------------
@@ -99,15 +99,15 @@ F. Flight / assurance
 * [todo] ``F2`` ``no_std`` / no-alloc ``lovelacer-core``
 * [todo] ``F3`` Static resource pools
 * [todo] ``F4`` SPARK-like AORTE / formal subset story
-* [todo] ``F5`` CI matrix: fmt + clippy + ada_rig + ignored backlog report
+* [partial] ``F5`` CI matrix: ``ada_rig`` workflow + backlog listing (fmt/clippy still host-level)
 
 G. Test rig itself
 ------------------
 
 * [done] ``G1`` Ada rig inventory + status matrix test
 * [done] ``G2`` Implemented-feature suites wired into ``ada_rig``
-* [partial] ``G3`` Ignored scaffolds for every ``todo`` id
-* [todo] ``G4`` Coverage report tying checklist ids → test names in CI
+* [done] ``G3`` Ignored scaffolds for every ``todo`` id (enforced via ``COVERAGE_MAP``)
+* [done] ``G4`` Coverage report tying checklist ids → test names (``g4_checklist_to_test_coverage_report``)
 
 How to advance an item
 ----------------------

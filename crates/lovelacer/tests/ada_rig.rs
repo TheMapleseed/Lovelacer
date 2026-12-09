@@ -32,7 +32,7 @@ mod status;
 #[path = "ada_rig_mods/tasking.rs"]
 mod tasking;
 
-use status::{FEATURE_MATRIX, FeatureStatus, count_by_status};
+use status::{COVERAGE_MAP, FEATURE_MATRIX, FeatureStatus, count_by_status};
 
 #[test]
 fn g1_feature_matrix_is_complete_and_unique() {
@@ -53,8 +53,8 @@ fn g1_feature_matrix_is_complete_and_unique() {
 #[test]
 fn g1_status_counts_are_nonzero() {
     assert!(count_by_status(FeatureStatus::Done) >= 4);
-    assert!(count_by_status(FeatureStatus::Partial) >= 4);
-    assert!(count_by_status(FeatureStatus::Todo) >= 10);
+    assert!(count_by_status(FeatureStatus::Partial) >= 1);
+    assert!(count_by_status(FeatureStatus::Todo) >= 1);
 }
 
 #[test]
@@ -68,20 +68,58 @@ fn g2_implemented_sections_are_linked() {
 
 #[test]
 fn g3_todo_rows_have_ignore_scaffolds_documented() {
-    let todos = FEATURE_MATRIX
-        .iter()
-        .filter(|r| r.status == FeatureStatus::Todo)
-        .count();
-    assert!(
-        todos >= 1,
-        "todo scaffolds expected until featureset is complete"
-    );
+    for row in FEATURE_MATRIX {
+        let link = COVERAGE_MAP
+            .iter()
+            .find(|link| link.id == row.id)
+            .unwrap_or_else(|| panic!("missing coverage link for {}", row.id.label()));
+        if row.status == FeatureStatus::Todo {
+            assert!(
+                link.ignored,
+                "{} is Todo but coverage link {} is not ignored",
+                row.id.label(),
+                link.test_path
+            );
+        }
+        if matches!(row.status, FeatureStatus::Done | FeatureStatus::Partial) {
+            assert!(
+                !link.ignored,
+                "{} is {:?} but coverage link {} is still ignored",
+                row.id.label(),
+                row.status,
+                link.test_path
+            );
+        }
+    }
 }
 
 #[test]
-#[ignore = "Ada featureset G4: checklist→test coverage report not implemented"]
 fn g4_checklist_to_test_coverage_report() {
-    panic!("emit machine-readable checklist id → test name report");
+    assert_eq!(
+        COVERAGE_MAP.len(),
+        FEATURE_MATRIX.len(),
+        "coverage map must cover every checklist id exactly once"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    println!("checklist_id\tstatus\tignored\ttest_path");
+    for row in FEATURE_MATRIX {
+        let link = COVERAGE_MAP
+            .iter()
+            .find(|link| link.id == row.id)
+            .unwrap_or_else(|| panic!("missing coverage for {}", row.id.label()));
+        assert!(
+            seen.insert(row.id.label()),
+            "duplicate coverage for {}",
+            row.id.label()
+        );
+        println!(
+            "{}\t{:?}\t{}\t{}",
+            row.id.label(),
+            row.status,
+            link.ignored,
+            link.test_path
+        );
+    }
 }
 
 #[test]
