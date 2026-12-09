@@ -4,6 +4,8 @@ Lovelacer
 Ada-inspired **configurable self-healing** for Rust crates and C hosts
 (Rust edition **2024**).
 
+**Repository:** https://github.com/TheMapleseed/Lovelacer
+
 Unconfigured default matches Ada-style isolation: isolate each protected unit
 in a **subprocess**, and on fault **kill the worker and restart** until the
 restart budget is exhausted, then apply the terminal policy (default:

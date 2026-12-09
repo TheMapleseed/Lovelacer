@@ -17,6 +17,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
 authors = ["Lovelacer Contributors"]
+repository = "https://github.com/TheMapleseed/Lovelacer"
 
 [workspace.dependencies]
 lovelacer = { path = "crates/lovelacer", version = "0.1.0" }
