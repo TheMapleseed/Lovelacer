@@ -37,10 +37,16 @@ Subprocess supervisor
 2. Parent waits for the child (optional ``hang_timeout`` / ``hang_timeout_ms``).
 3. On hang: SIGTERM, wait ``kill_grace`` / ``kill_grace_ms``, then SIGKILL;
    fault kind ``Hang``; heal/restart within budget.
-4. Unix: length-prefixed soft-fault messages over a pipe (``LOVELACER_IPC_FD``)
-   are read **after** the child exits (so a wedged worker cannot block the
-   supervisor on IPC).
+4. Unix: parent writes an auth record (``LVA1`` + random token) on
+   ``LOVELACER_AUTH_FD``; the worker refuses to run without it. Soft-fault
+   messages use ``LOVELACER_IPC_FD`` and are read **after** the child exits
+   (so a wedged worker cannot block the supervisor on IPC). Workers are
+   spawned in their own process group for hang SIGTERM/SIGKILL.
 5. Parent maps exit / signal / hang / IPC message to ``Fault``, then heals.
+
+Integrity digests are **SHA-256**. Restore re-verifies the known-good digest
+against the sealed expectation before and after replace (no reseal-to-attacker).
+Paths for known-good / artifact / ``worker_exe`` are canonicalized.
 
 ``hang_timeout`` of zero (default) waits until the child exits — crash restart
 only. Set a positive timeout for hang detection on running systems.

@@ -24,6 +24,7 @@ mod health;
 mod integrity;
 mod mode;
 mod n_version;
+mod paths;
 mod pool;
 mod protected;
 mod quantified;
@@ -73,11 +74,13 @@ pub use health::{
     clear_health_monitors, health_monitor_count, register_health_monitor, run_health_monitors,
 };
 pub use integrity::{
-    IntegrityPolicy, MAX_INTEGRITY_BYTES, clear_integrity_policy, clear_restore_flag, digest_file,
-    fnv1a64, get_integrity_policy, last_restore_occurred, prepare_digest, restore_from_known_good,
-    set_integrity_policy, verify_artifact,
+    IntegrityDigest, IntegrityPolicy, MAX_INTEGRITY_BYTES, clear_integrity_policy,
+    clear_restore_flag, digest_file, fnv1a64, get_integrity_policy, last_restore_occurred,
+    prepare_digest, restore_from_known_good, set_integrity_policy, verify_artifact,
 };
-pub use mode::{ModeRequest, SystemMode, current_mode, request_mode, reset_mode};
+pub use mode::{
+    MODE_RESET_CONFIRM, ModeRequest, SystemMode, current_mode, request_mode, reset_mode,
+};
 pub use n_version::{
     MAX_N_VERSIONS, NVersionParams, NVersionPolicy, NVersionReport, NVersionSet, VersionBody,
     run_n_version,
@@ -133,3 +136,9 @@ pub const WORKER_ENV: &str = "LOVELACER_WORKER";
 
 /// Environment variable for the optional worker IPC write FD (Unix).
 pub const WORKER_IPC_FD_ENV: &str = "LOVELACER_IPC_FD";
+
+/// Environment variable for the worker auth read FD (Unix).
+pub const WORKER_AUTH_FD_ENV: &str = "LOVELACER_AUTH_FD";
+
+/// Magic prefix written by the supervisor on the auth FD (`LVA1`).
+pub const WORKER_AUTH_MAGIC: &[u8; 4] = b"LVA1";

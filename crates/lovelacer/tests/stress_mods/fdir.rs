@@ -4,9 +4,9 @@ use lovelacer::{
     FAULT_HISTORY_CAPACITY, Fault, FaultKind, HealthMonitor, HealthMonitorParams, IntegrityPolicy,
     MAX_HEALTH_MONITORS, NVersionParams, NVersionPolicy, NVersionSet, RecordFaultParams,
     RecoveryBlock, RecoveryBlockParams, SelfHealConfig, clear_fault_history, clear_health_monitors,
-    clear_integrity_policy, clear_restore_flag, fault_history, fault_history_len, fnv1a64,
-    record_fault, register_health_monitor, run_health_monitors, run_n_version, run_recovery_block,
-    run_self_heal, set_integrity_policy,
+    clear_integrity_policy, clear_restore_flag, fault_history, fault_history_len, record_fault,
+    register_health_monitor, run_health_monitors, run_n_version, run_recovery_block, run_self_heal,
+    seal_bytes, set_integrity_policy,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -202,7 +202,7 @@ fn stress_self_heal_and_integrity_churn() {
         let report = run_self_heal(SelfHealConfig {
             known_good_path: good.clone(),
             artifact_path: Some(artifact.clone()),
-            expected_digest: Some(fnv1a64(b"STRESS-GOOD")),
+            expected_digest: Some(seal_bytes(b"STRESS-GOOD")),
             config_path: None,
             expected_config_digest: None,
             reexec_after_image_restore: false,
@@ -217,7 +217,7 @@ fn stress_self_heal_and_integrity_churn() {
         set_integrity_policy(IntegrityPolicy {
             artifact_path: Some(artifact.clone()),
             known_good_path: Some(good),
-            expected_digest: Some(fnv1a64(b"STRESS-GOOD")),
+            expected_digest: Some(seal_bytes(b"STRESS-GOOD")),
         });
         let engine = Engine::builder()
             .strategy(StrategyKind::BinaryIntegrity)

@@ -4,8 +4,8 @@
 use lovelacer::{
     CheckpointHooks, CheckpointHooksParams, Engine, IntegrityPolicy, RestartWindowParams,
     RunOutcome, StrategyKind, TerminalPolicy, UnitContract, clear_checkpoints, clear_contracts,
-    clear_integrity_policy, fnv1a64, register_checkpoint_hooks, register_contract, register_unit,
-    set_integrity_policy,
+    clear_integrity_policy, register_checkpoint_hooks, register_contract, register_unit,
+    seal_bytes, set_integrity_policy,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -118,7 +118,7 @@ fn binary_integrity_restores_known_good() {
     std::fs::write(&good, b"GOODDATA").unwrap();
     std::fs::write(&artifact, b"BAD!!!!!").unwrap();
 
-    let expected = fnv1a64(b"GOODDATA");
+    let expected = seal_bytes(b"GOODDATA");
     set_integrity_policy(IntegrityPolicy {
         artifact_path: Some(artifact.clone()),
         known_good_path: Some(good),

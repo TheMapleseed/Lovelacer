@@ -198,7 +198,10 @@ impl Engine {
         } else {
             SubprocessSupervisor::new()
         };
-        subprocess.worker_exe = config.worker_exe.clone();
+        subprocess.worker_exe = match config.worker_exe.as_ref() {
+            Some(path) => Some(crate::paths::require_worker_exe(path)?),
+            None => None,
+        };
         subprocess.hang_timeout = config.hang_timeout;
         subprocess.kill_grace = config.kill_grace;
         Ok(Self {

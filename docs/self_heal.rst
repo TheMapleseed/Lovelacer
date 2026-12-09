@@ -44,6 +44,9 @@ Before and after healing, hosts should call ``run_self_checks`` /
 Limits (honesty)
 ----------------
 
+Integrity uses **SHA-256** digests. A restore copies known-good only after the
+source still matches the sealed digest (and re-checks the published artifact).
+
 Self-heal verifies and repairs **on-disk** artifacts using code that is still
 intact **in memory**. If the running image is already corrupted in RAM, only an
 **outer** supervisor can recover:

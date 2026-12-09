@@ -7,9 +7,9 @@
 use lovelacer::{
     Engine, RunOutcome, SELF_CONFIG_UNIT, SELF_IMAGE_UNIT, SelfCheckConfig, SelfHealConfig,
     TerminalPolicy, clear_fault_history, clear_integrity_policy, clear_restore_flag,
-    clear_self_health_monitors, fault_history, fnv1a64, image_was_restored,
-    install_self_health_monitors, load_kdl_str, path_matches_digest, reset_and_self_check,
-    run_self_checks, run_self_heal, seal_bytes, sweep_self_health,
+    clear_self_health_monitors, fault_history, image_was_restored, install_self_health_monitors,
+    load_kdl_str, path_matches_digest, reset_and_self_check, run_self_checks, run_self_heal,
+    seal_bytes, sweep_self_health,
 };
 use std::sync::Mutex;
 use std::time::Duration;
@@ -52,7 +52,7 @@ fn self_heal_restores_corrupted_image() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(fnv1a64(b"LOVELACER-GOOD")),
+        expected_digest: Some(seal_bytes(b"LOVELACER-GOOD")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -79,7 +79,7 @@ fn self_heal_clean_image_no_restore() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
         artifact_path: Some(artifact),
-        expected_digest: Some(fnv1a64(b"CLEAN-IMAGE")),
+        expected_digest: Some(seal_bytes(b"CLEAN-IMAGE")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -108,9 +108,9 @@ fn self_heal_restores_config_sibling() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: image_good,
         artifact_path: Some(image),
-        expected_digest: Some(fnv1a64(b"IMG")),
+        expected_digest: Some(seal_bytes(b"IMG")),
         config_path: Some(cfg.clone()),
-        expected_config_digest: Some(fnv1a64(b"strategy \"subprocess_supervisor\"\n")),
+        expected_config_digest: Some(seal_bytes(b"strategy \"subprocess_supervisor\"\n")),
         reexec_after_image_restore: false,
         restart_budget: 2,
     })
@@ -141,9 +141,9 @@ fn self_heal_image_and_config_both_corrupt() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: image_good,
         artifact_path: Some(image.clone()),
-        expected_digest: Some(fnv1a64(b"HEALER-OK")),
+        expected_digest: Some(seal_bytes(b"HEALER-OK")),
         config_path: Some(cfg.clone()),
-        expected_config_digest: Some(fnv1a64(cfg_bytes)),
+        expected_config_digest: Some(seal_bytes(cfg_bytes)),
         reexec_after_image_restore: false,
         restart_budget: 3,
     })
@@ -163,7 +163,7 @@ fn self_heal_repeated_corruption_storm() {
 
     let dir = tempfile::tempdir().unwrap();
     let (artifact, good) = write_pair(dir.path(), "storm.bin", b"STABLE-SELF", None);
-    let digest = fnv1a64(b"STABLE-SELF");
+    let digest = seal_bytes(b"STABLE-SELF");
 
     let mut round = 0u32;
     while round < 32 {
@@ -232,7 +232,7 @@ fn engine_explicit_self_heal_api() {
         .self_heal(SelfHealConfig {
             known_good_path: good,
             artifact_path: Some(artifact.clone()),
-            expected_digest: Some(fnv1a64(b"API-GOOD")),
+            expected_digest: Some(seal_bytes(b"API-GOOD")),
             config_path: None,
             expected_config_digest: None,
             reexec_after_image_restore: false,
@@ -282,7 +282,7 @@ fn self_checks_detect_corrupt_then_pass_after_heal() {
 
     let dir = tempfile::tempdir().unwrap();
     let (artifact, good) = write_pair(dir.path(), "chk.bin", b"CHECK-GOOD", Some(b"CHECK-BAD"));
-    let digest = fnv1a64(b"CHECK-GOOD");
+    let digest = seal_bytes(b"CHECK-GOOD");
 
     let check_cfg = SelfCheckConfig {
         known_good_path: good.clone(),
@@ -332,7 +332,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
     install_self_health_monitors(SelfCheckConfig {
         known_good_path: good.clone(),
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(fnv1a64(b"MON-GOOD")),
+        expected_digest: Some(seal_bytes(b"MON-GOOD")),
         config_path: None,
         expected_config_digest: None,
         require_nominal_mode: false,
@@ -353,7 +353,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
     run_self_heal(SelfHealConfig {
         known_good_path: good.clone(),
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(fnv1a64(b"MON-GOOD")),
+        expected_digest: Some(seal_bytes(b"MON-GOOD")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -364,7 +364,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
     install_self_health_monitors(SelfCheckConfig {
         known_good_path: good,
         artifact_path: Some(artifact),
-        expected_digest: Some(fnv1a64(b"MON-GOOD")),
+        expected_digest: Some(seal_bytes(b"MON-GOOD")),
         config_path: None,
         expected_config_digest: None,
         require_nominal_mode: false,
@@ -398,10 +398,10 @@ fn self_heal_from_env_and_seal_config() {
     assert!(!from_env.reexec_after_image_restore);
     from_env.artifact_path = Some(artifact.clone());
     from_env.config_path = Some(cfg_path.clone());
-    from_env.expected_digest = Some(fnv1a64(b"ENV-GOOD"));
+    from_env.expected_digest = Some(seal_bytes(b"ENV-GOOD"));
     from_env = from_env.seal_config_digest().unwrap();
     // Sealing a corrupt config would seal the bad bytes; set expected explicitly.
-    from_env.expected_config_digest = Some(fnv1a64(cfg_bytes));
+    from_env.expected_config_digest = Some(seal_bytes(cfg_bytes));
 
     let report = run_self_heal(from_env).unwrap();
     assert!(report.image_restored);
@@ -425,7 +425,7 @@ fn self_heal_missing_known_good_errors() {
     let err = run_self_heal(SelfHealConfig {
         known_good_path: missing,
         artifact_path: Some(artifact),
-        expected_digest: Some(1),
+        expected_digest: Some(seal_bytes(b"x")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -444,7 +444,7 @@ fn self_heal_records_unit_names_in_history_on_mismatch_check() {
     let _ = run_self_checks(SelfCheckConfig {
         known_good_path: good,
         artifact_path: Some(artifact),
-        expected_digest: Some(fnv1a64(b"H-GOOD")),
+        expected_digest: Some(seal_bytes(b"H-GOOD")),
         config_path: None,
         expected_config_digest: None,
         require_nominal_mode: false,

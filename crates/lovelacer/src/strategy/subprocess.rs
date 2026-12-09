@@ -5,8 +5,8 @@ use crate::config::StrategyKind;
 use crate::error::{Error, Result};
 use crate::fault::{Fault, FaultKind};
 use crate::unit::{self, take_reported};
-use crate::{WORKER_ENV, WORKER_IPC_FD_ENV};
-use std::io::Read;
+use crate::{WORKER_AUTH_FD_ENV, WORKER_AUTH_MAGIC, WORKER_ENV, WORKER_IPC_FD_ENV};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -118,18 +118,30 @@ fn run_in_subprocess(params: RunSubprocessParams<'_>) -> Result<StrategyOutcome>
         let (reader, writer) = unix_pipe()?;
         let writer_fd = writer.as_raw_fd();
         clear_cloexec(writer_fd)?;
+        let auth_reader = write_worker_auth_pipe()?;
+        let auth_fd = auth_reader.as_raw_fd();
 
-        let mut child = Command::new(&exe)
+        let mut command = Command::new(&exe);
+        command
             .env(WORKER_ENV, params.unit)
             .env(WORKER_IPC_FD_ENV, writer_fd.to_string())
+            .env(WORKER_AUTH_FD_ENV, auth_fd.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(Error::Io)?;
+            .stderr(Stdio::inherit());
+        // Put the worker in its own process group so hang-kill cannot
+        // accidentally signal an unrelated recycled PID outside the group.
+        // SAFETY: process_group(0) is a standard Unix spawn attribute.
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+
+        let mut child = command.spawn().map_err(Error::Io)?;
 
         // Parent closes writer so EOF is visible when the child exits.
         drop(writer);
+        drop(auth_reader);
 
         let wait = wait_child_with_hang_policy(
             &mut child,
@@ -227,9 +239,28 @@ fn force_kill_child(child: &mut Child, kill_grace: Duration) -> Result<()> {
 }
 
 #[cfg(unix)]
+fn write_worker_auth_pipe() -> Result<OwnedFd> {
+    let (reader, writer) = unix_pipe()?;
+    clear_cloexec(reader.as_raw_fd())?;
+    let mut token = [0u8; 32];
+    getrandom::getrandom(&mut token)
+        .map_err(|err| Error::Io(std::io::Error::other(format!("getrandom failed: {err}"))))?;
+    {
+        let mut out = std::fs::File::from(writer);
+        out.write_all(WORKER_AUTH_MAGIC).map_err(Error::Io)?;
+        out.write_all(&token).map_err(Error::Io)?;
+        out.flush().map_err(Error::Io)?;
+    }
+    Ok(reader)
+}
+
+#[cfg(unix)]
 fn terminate_unix(child: &mut Child, kill_grace: Duration) -> Result<()> {
     let pid = child.id() as libc::pid_t;
-    // SAFETY: pid belongs to a Child we still own; SIGTERM requests cooperative exit.
+    // Prefer process-group signal (we spawned with process_group(0)).
+    // SAFETY: negative pgid signals the worker's group created at spawn.
+    let _ = unsafe { libc::kill(-pid, libc::SIGTERM) };
+    // SAFETY: also target the exact child pid we still track.
     let _ = unsafe { libc::kill(pid, libc::SIGTERM) };
 
     let grace_deadline = Instant::now() + kill_grace;
@@ -245,7 +276,9 @@ fn terminate_unix(child: &mut Child, kill_grace: Duration) -> Result<()> {
         thread::sleep(HANG_POLL_SLICE);
     }
 
-    // SAFETY: escalate to SIGKILL after grace; Child still owned by caller.
+    // SAFETY: escalate to the worker process group created at spawn.
+    let _ = unsafe { libc::kill(-pid, libc::SIGKILL) };
+    // SAFETY: escalate to the tracked child pid after grace.
     let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
     let _ = child.wait();
     Ok(())

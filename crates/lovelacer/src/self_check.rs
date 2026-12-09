@@ -9,8 +9,9 @@ use crate::health::{
     HealthMonitor, HealthMonitorParams, HealthSweepReport, clear_health_monitors,
     register_health_monitor, run_health_monitors,
 };
-use crate::integrity::{digest_file, fnv1a64};
+use crate::integrity::{IntegrityDigest, digest_file};
 use crate::mode::{SystemMode, current_mode};
+use crate::paths::require_existing_file;
 use crate::self_heal::{SELF_CONFIG_UNIT, SELF_IMAGE_UNIT};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,11 +26,11 @@ pub struct SelfCheckConfig {
     /// Artifact standing in for the healer image (defaults to current exe).
     pub artifact_path: Option<PathBuf>,
     /// Expected image digest; when `None`, digested from known-good.
-    pub expected_digest: Option<u64>,
+    pub expected_digest: Option<IntegrityDigest>,
     /// Optional config path to verify.
     pub config_path: Option<PathBuf>,
-    /// Expected config digest.
-    pub expected_config_digest: Option<u64>,
+    /// Expected config digest (or sibling ``*.known_good`` when `None`).
+    pub expected_config_digest: Option<IntegrityDigest>,
     /// When true, require [`SystemMode::Nominal`].
     pub require_nominal_mode: bool,
 }
@@ -80,11 +81,34 @@ fn resolve_artifact(cfg: &SelfCheckConfig) -> Result<PathBuf> {
     }
 }
 
-fn expected_image_digest(cfg: &SelfCheckConfig) -> Result<u64> {
+fn expected_image_digest(cfg: &SelfCheckConfig) -> Result<IntegrityDigest> {
     if let Some(d) = cfg.expected_digest {
         return Ok(d);
     }
-    digest_file(&cfg.known_good_path)
+    digest_file(&require_existing_file(&cfg.known_good_path)?)
+}
+
+fn config_expected_digest(
+    config_path: &Path,
+    explicit: Option<IntegrityDigest>,
+) -> Result<std::result::Result<IntegrityDigest, String>> {
+    if let Some(d) = explicit {
+        return Ok(Ok(d));
+    }
+    let mut good_cfg = config_path.to_path_buf();
+    let mut good_name = good_cfg
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
+    good_name.push(".known_good");
+    good_cfg.set_file_name(good_name);
+    if !good_cfg.exists() {
+        return Ok(Err(format!(
+            "expected_config_digest missing and no sibling {}",
+            good_cfg.display()
+        )));
+    }
+    Ok(Ok(digest_file(&require_existing_file(&good_cfg)?)?))
 }
 
 /// Run Lovelacer's internal self-checks (image, optional config, mode, history).
@@ -122,10 +146,7 @@ pub fn run_self_checks(cfg: SelfCheckConfig) -> Result<SelfCheckReport> {
         report.push(FindingParams {
             id: "self_image",
             ok,
-            detail: format!(
-                "{} expected={expected:#x} actual={actual:#x}",
-                artifact.display()
-            ),
+            detail: format!("{} expected={expected} actual={actual}", artifact.display()),
         });
         if !ok {
             let fault = Fault::reported(format!(
@@ -147,29 +168,36 @@ pub fn run_self_checks(cfg: SelfCheckConfig) -> Result<SelfCheckReport> {
                 detail: format!("config missing: {}", config_path.display()),
             });
         } else {
-            let actual = digest_file(config_path)?;
-            let expected_cfg = match cfg.expected_config_digest {
-                Some(d) => d,
-                None => actual,
-            };
-            let ok = actual == expected_cfg;
-            report.push(FindingParams {
-                id: "self_config",
-                ok,
-                detail: format!(
-                    "{} expected={expected_cfg:#x} actual={actual:#x}",
-                    config_path.display()
-                ),
-            });
-            if !ok {
-                let fault = Fault::reported(format!(
-                    "self-check config mismatch on {}",
-                    config_path.display()
-                ));
-                record_fault(RecordFaultParams {
-                    unit: SELF_CONFIG_UNIT,
-                    fault: &fault,
-                });
+            match config_expected_digest(config_path, cfg.expected_config_digest)? {
+                Err(detail) => {
+                    report.push(FindingParams {
+                        id: "self_config",
+                        ok: false,
+                        detail,
+                    });
+                }
+                Ok(expected_cfg) => {
+                    let actual = digest_file(config_path)?;
+                    let ok = actual == expected_cfg;
+                    report.push(FindingParams {
+                        id: "self_config",
+                        ok,
+                        detail: format!(
+                            "{} expected={expected_cfg} actual={actual}",
+                            config_path.display()
+                        ),
+                    });
+                    if !ok {
+                        let fault = Fault::reported(format!(
+                            "self-check config mismatch on {}",
+                            config_path.display()
+                        ));
+                        record_fault(RecordFaultParams {
+                            unit: SELF_CONFIG_UNIT,
+                            fault: &fault,
+                        });
+                    }
+                }
             }
         }
     }
@@ -244,13 +272,13 @@ pub fn reset_and_self_check(cfg: SelfCheckConfig) -> Result<SelfCheckReport> {
     run_self_checks(cfg)
 }
 
-/// Digest helper exported for hosts sealing known-good images.
-pub fn seal_bytes(bytes: &[u8]) -> u64 {
-    fnv1a64(bytes)
+/// Digest helper exported for hosts sealing known-good images (SHA-256).
+pub fn seal_bytes(bytes: &[u8]) -> IntegrityDigest {
+    IntegrityDigest::of_bytes(bytes)
 }
 
 /// Whether `path` matches `expected` digest.
-pub fn path_matches_digest(path: &Path, expected: u64) -> Result<bool> {
+pub fn path_matches_digest(path: &Path, expected: IntegrityDigest) -> Result<bool> {
     Ok(digest_file(path)? == expected)
 }
 

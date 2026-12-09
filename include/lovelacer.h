@@ -115,8 +115,11 @@ int lovelacer_current_mode(void);
  */
 int lovelacer_request_mode(int mode, int allow_upgrade);
 
-/** Reset system mode to Nominal. */
-void lovelacer_reset_mode(void);
+/** Confirmation for lovelacer_reset_mode ('LMRS'). */
+#define LOVELACER_MODE_RESET_CONFIRM 0x4C4D5253
+
+/** Reset system mode to Nominal when confirm == LOVELACER_MODE_RESET_CONFIRM. */
+void lovelacer_reset_mode(int confirm);
 
 /** Non-zero when the last self-heal restore rewrote the image. */
 int lovelacer_image_was_restored(void);

@@ -5,8 +5,8 @@ use lovelacer::{
     IntegrityPolicy, ModeRequest, RecoveryBlock, RecoveryBlockParams, RunOutcome, SelfHealConfig,
     StrategyKind, SystemMode, TerminalPolicy, clear_checkpoints, clear_fault_history,
     clear_health_monitors, clear_integrity_policy, clear_restore_flag, current_mode, fault_history,
-    fnv1a64, register_checkpoint_hooks, register_health_monitor, register_unit, request_mode,
-    reset_mode, run_health_monitors, run_recovery_block, run_self_heal, set_integrity_policy,
+    register_checkpoint_hooks, register_health_monitor, register_unit, request_mode, reset_mode,
+    run_health_monitors, run_recovery_block, run_self_heal, seal_bytes, set_integrity_policy,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -98,7 +98,7 @@ fn d3_binary_integrity() {
     set_integrity_policy(IntegrityPolicy {
         artifact_path: Some(artifact.clone()),
         known_good_path: Some(good),
-        expected_digest: Some(fnv1a64(b"GOOD")),
+        expected_digest: Some(seal_bytes(b"GOOD")),
     });
     fn unit() -> Result<(), String> {
         Ok(())
@@ -130,7 +130,7 @@ fn d4_self_heal_image() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(fnv1a64(b"SELF-OK")),
+        expected_digest: Some(seal_bytes(b"SELF-OK")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,

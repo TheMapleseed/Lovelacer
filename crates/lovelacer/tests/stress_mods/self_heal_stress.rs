@@ -2,8 +2,8 @@
 
 use lovelacer::{
     Engine, SelfCheckConfig, SelfHealConfig, TerminalPolicy, clear_integrity_policy,
-    clear_restore_flag, clear_self_health_monitors, fnv1a64, install_self_health_monitors,
-    run_self_checks, run_self_heal, sweep_self_health,
+    clear_restore_flag, clear_self_health_monitors, install_self_health_monitors, run_self_checks,
+    run_self_heal, seal_bytes, sweep_self_health,
 };
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ fn stress_self_heal_on_self_storm() {
     let good = dir.path().join("healer.known_good");
     let payload = b"LOVELACER-SELF-STABLE-IMAGE";
     std::fs::write(&good, payload).unwrap();
-    let digest = fnv1a64(payload);
+    let digest = seal_bytes(payload);
 
     let mut cycle = 0u32;
     while cycle < 64 {
@@ -105,7 +105,7 @@ fn stress_self_health_monitor_detect_heal_cycle() {
     let good = dir.path().join("mon.good");
     std::fs::write(&good, b"MON-OK").unwrap();
     std::fs::write(&artifact, b"MON-BAD").unwrap();
-    let digest = fnv1a64(b"MON-OK");
+    let digest = seal_bytes(b"MON-OK");
 
     let mut cycle = 0u32;
     while cycle < 16 {

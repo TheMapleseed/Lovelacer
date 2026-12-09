@@ -29,6 +29,8 @@ inventory = "0.3"
 kdl = "6"
 thiserror = "2"
 libc = "0.2"
+sha2 = "0.10"
+getrandom = "0.2"
 
 # NASA / JPL Power-of-10 *intent* floor for host crates
 # (How-to-properly-format-code-for-space / nasaC rust/flight_lints.toml).

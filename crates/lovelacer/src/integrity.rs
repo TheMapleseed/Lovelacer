@@ -1,6 +1,9 @@
-//! Binary / artifact integrity helpers (checksum verify + restore).
+//! Binary / artifact integrity helpers (SHA-256 verify + restore).
 
 use crate::error::{Error, Result};
+use crate::paths::{distinct_file_pair, require_existing_file};
+use sha2::{Digest, Sha256};
+use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,6 +25,55 @@ pub fn clear_restore_flag() {
 /// Maximum artifact size hashed in one pass (64 MiB).
 pub const MAX_INTEGRITY_BYTES: usize = 64 * 1024 * 1024;
 
+/// Cryptographic content digest used for integrity / self-heal (SHA-256).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IntegrityDigest {
+    bytes: [u8; 32],
+}
+
+impl IntegrityDigest {
+    /// Digest raw bytes.
+    pub fn of_bytes(bytes: &[u8]) -> Self {
+        let mut hasher = Sha256::new();
+        let mut index = 0usize;
+        while index < bytes.len() && index < MAX_INTEGRITY_BYTES {
+            let end = (index + 4096).min(bytes.len()).min(MAX_INTEGRITY_BYTES);
+            hasher.update(&bytes[index..end]);
+            index = end;
+        }
+        let out = hasher.finalize();
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(&out);
+        Self { bytes: arr }
+    }
+
+    /// Raw SHA-256 bytes.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+
+    /// Lowercase hex encoding (64 chars).
+    pub fn to_hex(self) -> String {
+        let mut out = String::with_capacity(64);
+        for b in self.bytes {
+            out.push_str(&format!("{b:02x}"));
+        }
+        out
+    }
+}
+
+impl fmt::Debug for IntegrityDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "IntegrityDigest({})", self.to_hex())
+    }
+}
+
+impl fmt::Display for IntegrityDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
 /// Integrity policy for the binary-integrity strategy.
 #[derive(Debug, Clone, Default)]
 pub struct IntegrityPolicy {
@@ -30,7 +82,7 @@ pub struct IntegrityPolicy {
     /// Known-good image copied over the artifact on heal.
     pub known_good_path: Option<PathBuf>,
     /// Expected digest; when `None`, captured on first [`prepare_digest`].
-    pub expected_digest: Option<u64>,
+    pub expected_digest: Option<IntegrityDigest>,
 }
 
 fn policy() -> &'static Mutex<IntegrityPolicy> {
@@ -59,7 +111,9 @@ pub fn clear_integrity_policy() {
     *lock_policy() = IntegrityPolicy::default();
 }
 
-/// FNV-1a 64-bit digest over `bytes`.
+/// Legacy non-cryptographic FNV-1a 64-bit digest (tests / non-adversarial IDs only).
+///
+/// Integrity and self-heal use [`IntegrityDigest`] (SHA-256), not this function.
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0100_0000_01b3;
@@ -67,7 +121,6 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut index = 0usize;
     const MAX: usize = MAX_INTEGRITY_BYTES;
     while index < bytes.len() && index < MAX {
-        // Bounds proven by loop condition; prefer get for lint cleanliness.
         let Some(byte) = bytes.get(index) else {
             break;
         };
@@ -78,8 +131,8 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Hash a file, rejecting oversized artifacts.
-pub fn digest_file(path: &Path) -> Result<u64> {
+/// SHA-256 a file, rejecting oversized artifacts.
+pub fn digest_file(path: &Path) -> Result<IntegrityDigest> {
     let meta = fs::metadata(path).map_err(Error::Io)?;
     let len = meta.len();
     if len > MAX_INTEGRITY_BYTES as u64 {
@@ -88,9 +141,26 @@ pub fn digest_file(path: &Path) -> Result<u64> {
         )));
     }
     let mut file = fs::File::open(path).map_err(Error::Io)?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).map_err(Error::Io)?;
-    Ok(fnv1a64(&buf))
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    let mut total = 0usize;
+    loop {
+        let n = file.read(&mut buf).map_err(Error::Io)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n);
+        if total > MAX_INTEGRITY_BYTES {
+            return Err(Error::InvalidArgument(
+                "integrity artifact too large while reading".into(),
+            ));
+        }
+        hasher.update(&buf[..n]);
+    }
+    let out = hasher.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out);
+    Ok(IntegrityDigest { bytes: arr })
 }
 
 /// Resolve the artifact path (configured or current exe).
@@ -103,7 +173,7 @@ pub fn resolve_artifact_path() -> Result<PathBuf> {
 }
 
 /// Capture expected digest if not already set.
-pub fn prepare_digest() -> Result<u64> {
+pub fn prepare_digest() -> Result<IntegrityDigest> {
     {
         let policy = lock_policy();
         if let Some(digest) = policy.expected_digest {
@@ -131,28 +201,42 @@ pub fn verify_artifact() -> Result<()> {
     let actual = digest_file(&path)?;
     if actual != expected {
         return Err(Error::Internal(format!(
-            "reported:integrity mismatch expected={expected:#x} actual={actual:#x}"
+            "reported:integrity mismatch expected={expected} actual={actual}"
         )));
     }
     Ok(())
 }
 
 /// Restore artifact bytes from the known-good image.
+///
+/// Verifies the known-good file still matches the sealed expected digest
+/// **before** copy, and verifies the artifact matches that same digest
+/// **after** replace (does not reseal to an untrusted source).
 pub fn restore_from_known_good() -> Result<()> {
     let policy = get_integrity_policy();
-    let Some(good) = policy.known_good_path.as_ref() else {
+    let Some(good_raw) = policy.known_good_path.as_ref() else {
         return Err(Error::Internal(
             "reported:integrity heal failed: no known_good_path configured".into(),
         ));
     };
-    let artifact = resolve_artifact_path()?;
-    if good == &artifact {
-        return Err(Error::InvalidArgument(
-            "known_good_path must differ from artifact_path".into(),
+    let Some(expected) = policy.expected_digest else {
+        return Err(Error::Internal(
+            "reported:integrity heal failed: expected digest missing before restore".into(),
         ));
+    };
+    let artifact_raw = resolve_artifact_path()?;
+    let (good, artifact) = distinct_file_pair(good_raw, &artifact_raw)?;
+
+    // TOCTOU guard: known-good must still match the sealed digest.
+    let good_digest = digest_file(&good)?;
+    if good_digest != expected {
+        return Err(Error::Internal(format!(
+            "reported:integrity known-good digest drift expected={expected} actual={good_digest}"
+        )));
     }
-    // Replace via temp+rename so platforms that reject in-place writes to a
-    // mapped executable (ETXTBSY) can still restore on-disk images.
+    // Re-confirm path is still a regular file after digest read.
+    let _ = require_existing_file(&good)?;
+
     let mut tmp = artifact.clone();
     let mut tmp_name = tmp
         .file_name()
@@ -160,22 +244,35 @@ pub fn restore_from_known_good() -> Result<()> {
         .unwrap_or_else(|| "lovelacer_restore".into());
     tmp_name.push(".restore_tmp");
     tmp.set_file_name(tmp_name);
-    fs::copy(good, &tmp).map_err(Error::Io)?;
+    fs::copy(&good, &tmp).map_err(Error::Io)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(good)
+        let mode = fs::metadata(&good)
             .map(|m| m.permissions().mode())
             .unwrap_or(0o755);
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+    }
+    // Hash the staged temp before publishing.
+    let staged = digest_file(&tmp)?;
+    if staged != expected {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::Internal(format!(
+            "reported:integrity staged restore digest mismatch expected={expected} actual={staged}"
+        )));
     }
     if let Err(err) = fs::rename(&tmp, &artifact) {
         let _ = fs::remove_file(&tmp);
         return Err(Error::Io(err));
     }
+    let after = digest_file(&artifact)?;
+    if after != expected {
+        return Err(Error::Internal(format!(
+            "reported:integrity post-restore digest mismatch expected={expected} actual={after}"
+        )));
+    }
     LAST_RESTORE.store(true, Ordering::SeqCst);
-    // Refresh expected digest to the restored image.
-    let digest = digest_file(&artifact)?;
-    lock_policy().expected_digest = Some(digest);
+    // Keep the sealed expected digest; do not reseal to a drifted source.
+    lock_policy().expected_digest = Some(expected);
     Ok(())
 }

@@ -16,9 +16,10 @@ use crate::config::{EngineConfig, StrategyKind, TerminalPolicy};
 use crate::engine::{Engine, RunOutcome};
 use crate::error::{Error, Result};
 use crate::integrity::{
-    IntegrityPolicy, clear_integrity_policy, clear_restore_flag, digest_file,
+    IntegrityDigest, IntegrityPolicy, clear_integrity_policy, clear_restore_flag, digest_file,
     last_restore_occurred, set_integrity_policy,
 };
+use crate::paths::{distinct_file_pair, require_existing_file};
 use crate::unit::register_unit;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -48,13 +49,13 @@ pub struct SelfHealConfig {
     /// Artifact to verify (defaults to current executable).
     pub artifact_path: Option<PathBuf>,
     /// Expected image digest; when `None`, taken from the known-good file.
-    pub expected_digest: Option<u64>,
+    pub expected_digest: Option<IntegrityDigest>,
     /// Optional config file to verify the same way.
     pub config_path: Option<PathBuf>,
     /// Expected config digest; when `None` and config_path is set, taken from
     /// a sibling ``.known_good`` file if present, otherwise from the config
     /// file itself at seal time (see [`SelfHealConfig::seal_config_digest`]).
-    pub expected_config_digest: Option<u64>,
+    pub expected_config_digest: Option<IntegrityDigest>,
     /// Re-exec the process after restoring a corrupted image.
     pub reexec_after_image_restore: bool,
     /// Restart budget for self-heal attempts.
@@ -140,7 +141,7 @@ fn integrity_engine(budget: u32) -> Result<Engine> {
     })
 }
 
-fn seal_image_digest(cfg: &SelfHealConfig) -> Result<u64> {
+fn seal_image_digest(cfg: &SelfHealConfig) -> Result<IntegrityDigest> {
     if let Some(d) = cfg.expected_digest {
         return Ok(d);
     }
@@ -155,22 +156,36 @@ fn seal_image_digest(cfg: &SelfHealConfig) -> Result<u64> {
 pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
     clear_restore_flag();
 
-    if !cfg.known_good_path.exists() {
+    let known_good = require_existing_file(&cfg.known_good_path).map_err(|err| match err {
+        Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            Error::InvalidArgument(format!(
+                "known-good image missing: {}",
+                cfg.known_good_path.display()
+            ))
+        }
+        other => other,
+    })?;
+    let expected = seal_image_digest(&SelfHealConfig {
+        known_good_path: known_good.clone(),
+        ..cfg.clone()
+    })?;
+    // Seal must match the known-good we will restore from (no drift at start).
+    let sealed_now = digest_file(&known_good)?;
+    if sealed_now != expected {
         return Err(Error::InvalidArgument(format!(
-            "known-good image missing: {}",
-            cfg.known_good_path.display()
+            "known-good digest does not match expected seal: {}",
+            known_good.display()
         )));
     }
-
-    let expected = seal_image_digest(&cfg)?;
-    let artifact = cfg
+    let artifact_raw = cfg
         .artifact_path
         .clone()
         .map_or_else(|| std::env::current_exe().map_err(Error::Io), Ok)?;
+    let (known_good, artifact) = distinct_file_pair(&known_good, &artifact_raw)?;
 
     set_integrity_policy(IntegrityPolicy {
         artifact_path: Some(artifact),
-        known_good_path: Some(cfg.known_good_path.clone()),
+        known_good_path: Some(known_good.clone()),
         expected_digest: Some(expected),
     });
 
@@ -180,12 +195,7 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
     let image_restored = last_restore_occurred();
 
     let config_outcome = if let Some(config_path) = cfg.config_path.clone() {
-        let expected_cfg = match cfg.expected_config_digest {
-            Some(d) => d,
-            None => digest_file(&config_path)?,
-        };
-        // Known-good for config: prefer ``path.known_good`` sibling, else the
-        // sealed digest alone (restore requires a sibling file).
+        // Known-good for config: prefer ``path.known_good`` sibling.
         let mut good_cfg = config_path.clone();
         let mut good_name = good_cfg
             .file_name()
@@ -194,8 +204,25 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
         good_name.push(".known_good");
         good_cfg.set_file_name(good_name);
 
+        let expected_cfg = match cfg.expected_config_digest {
+            Some(d) => d,
+            None if good_cfg.exists() => digest_file(&good_cfg)?,
+            None => {
+                return Err(Error::InvalidArgument(format!(
+                    "config self-heal requires expected_config_digest or sibling {}",
+                    good_cfg.display()
+                )));
+            }
+        };
         let known_good_cfg = if good_cfg.exists() {
-            Some(good_cfg)
+            let good = require_existing_file(&good_cfg)?;
+            if digest_file(&good)? != expected_cfg {
+                return Err(Error::InvalidArgument(format!(
+                    "config known-good digest drift: {}",
+                    good.display()
+                )));
+            }
+            Some(good)
         } else {
             None
         };

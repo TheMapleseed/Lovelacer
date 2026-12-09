@@ -1,7 +1,7 @@
 //! Named heal units and cross-process worker entry.
 
 use crate::error::{Error, Result};
-use crate::{WORKER_ENV, WORKER_IPC_FD_ENV};
+use crate::{WORKER_AUTH_FD_ENV, WORKER_AUTH_MAGIC, WORKER_ENV, WORKER_IPC_FD_ENV};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::{Mutex, OnceLock};
@@ -224,6 +224,10 @@ pub fn try_run_as_worker() -> bool {
     if name.is_empty() {
         return false;
     }
+    if let Err(err) = verify_worker_auth() {
+        eprintln!("lovelacer worker auth failed: {err}");
+        worker_process_exit(127);
+    }
 
     let result = run_registered(&name);
     let code = match &result {
@@ -249,6 +253,49 @@ fn worker_process_exit(code: i32) -> ! {
     std::process::exit(code);
 }
 
+fn verify_worker_auth() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::fd::{FromRawFd, IntoRawFd};
+
+        let fd_str = std::env::var(WORKER_AUTH_FD_ENV).map_err(|_| {
+            Error::InvalidArgument(format!(
+                "worker requires {WORKER_AUTH_FD_ENV} from the supervisor"
+            ))
+        })?;
+        let fd = fd_str
+            .parse::<i32>()
+            .map_err(|_| Error::InvalidArgument(format!("invalid {WORKER_AUTH_FD_ENV}")))?;
+        if fd < 0 {
+            return Err(Error::InvalidArgument(format!(
+                "invalid {WORKER_AUTH_FD_ENV}"
+            )));
+        }
+        // SAFETY: FD was inherited from the supervisor spawn of this worker.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut hdr = [0u8; 4];
+        file.read_exact(&mut hdr).map_err(Error::Io)?;
+        if &hdr != WORKER_AUTH_MAGIC {
+            // Avoid closing a bogus FD if magic mismatched on stdin etc.
+            let _ = file.into_raw_fd();
+            return Err(Error::InvalidArgument("worker auth magic mismatch".into()));
+        }
+        let mut token = [0u8; 32];
+        file.read_exact(&mut token).map_err(Error::Io)?;
+        // Consume and drop the auth FD (do not keep it open).
+        drop(file);
+        let _ = token;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        // Non-Unix hosts keep env-gated workers; process isolation is still
+        // the primary trust boundary.
+        Ok(())
+    }
+}
+
 fn write_ipc_fault(message: &str) -> io::Result<()> {
     let Ok(fd_str) = std::env::var(WORKER_IPC_FD_ENV) else {
         // Best-effort stderr for hosts without IPC.
@@ -260,6 +307,16 @@ fn write_ipc_fault(message: &str) -> io::Result<()> {
     };
     if fd < 0 {
         return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: zeroed libc::stat is a valid uninit pattern for fstat output.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fstat on an inherited FD number from the supervisor.
+        let rc = unsafe { libc::fstat(fd, &mut st) };
+        if rc != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFIFO {
+            return Ok(());
+        }
     }
     // SAFETY: FD was provided by the parent supervisor for this worker.
     let mut file = unsafe {

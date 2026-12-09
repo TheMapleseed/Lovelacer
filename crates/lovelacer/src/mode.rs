@@ -1,6 +1,8 @@
 //! System mode management (Ada featureset D9).
 
 use crate::error::{Error, Result};
+use crate::fault::Fault;
+use crate::fault_history::{RecordFaultParams, record_fault};
 use std::sync::{Mutex, OnceLock};
 
 /// Operational mode for the supervised system.
@@ -72,9 +74,21 @@ pub fn current_mode() -> SystemMode {
     *lock_mode()
 }
 
+/// Confirmation token required by the C ABI for [`reset_mode`] exports.
+pub const MODE_RESET_CONFIRM: i32 = 0x4c_4d_52_53; // 'LMRS'
+
 /// Reset to Nominal (tests / controlled recovery).
+///
+/// Records an audited fault-history entry. Prefer [`request_mode`] with
+/// `allow_upgrade` for production recoveries.
 pub fn reset_mode() {
+    let prior = *lock_mode();
     *lock_mode() = SystemMode::Nominal;
+    let fault = Fault::reported(format!("mode reset to nominal (was {})", prior.as_str()));
+    record_fault(RecordFaultParams {
+        unit: "lovelacer.mode",
+        fault: &fault,
+    });
 }
 
 /// Request a mode transition.

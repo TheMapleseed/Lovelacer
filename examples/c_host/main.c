@@ -77,7 +77,7 @@ int main(void) {
     printf("c_host ok flaky_restarts=%u\n", restarts);
 
     /* Mode + restore flag probes (self-check needs host-supplied known-good). */
-    lovelacer_reset_mode();
+    lovelacer_reset_mode(LOVELACER_MODE_RESET_CONFIRM);
     if (lovelacer_request_mode(LOVELACER_MODE_DEGRADED, 0) != LOVELACER_OK) {
         fprintf(stderr, "request_mode degraded failed\n");
         return 1;

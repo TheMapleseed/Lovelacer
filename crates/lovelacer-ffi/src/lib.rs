@@ -524,9 +524,15 @@ pub extern "C" fn lovelacer_request_mode(mode: c_int, allow_upgrade: c_int) -> c
     }
 }
 
-/// Reset system mode to Nominal (tests / controlled recovery).
+/// Confirmation constant for [`lovelacer_reset_mode`] (`'LMRS'`).
+pub const LOVELACER_MODE_RESET_CONFIRM: c_int = 0x4c_4d_52_53;
+
+/// Reset system mode to Nominal when `confirm == LOVELACER_MODE_RESET_CONFIRM`.
 #[unsafe(no_mangle)]
-pub extern "C" fn lovelacer_reset_mode() {
+pub extern "C" fn lovelacer_reset_mode(confirm: c_int) {
+    if confirm != LOVELACER_MODE_RESET_CONFIRM {
+        return;
+    }
     reset_mode();
 }
 
@@ -596,7 +602,7 @@ mod tests {
 
     #[test]
     fn ffi_mode_and_restore_flag() {
-        lovelacer_reset_mode();
+        lovelacer_reset_mode(LOVELACER_MODE_RESET_CONFIRM);
         assert_eq!(lovelacer_current_mode(), LOVELACER_MODE_NOMINAL);
         assert_eq!(lovelacer_request_mode(LOVELACER_MODE_SAFE, 0), LOVELACER_OK);
         assert_eq!(lovelacer_current_mode(), LOVELACER_MODE_SAFE);
@@ -610,6 +616,7 @@ mod tests {
         );
         assert_eq!(lovelacer_current_mode(), LOVELACER_MODE_NOMINAL);
         let _ = lovelacer_image_was_restored();
-        lovelacer_reset_mode();
+        lovelacer_reset_mode(0); // ignored without confirm
+        lovelacer_reset_mode(LOVELACER_MODE_RESET_CONFIRM);
     }
 }
