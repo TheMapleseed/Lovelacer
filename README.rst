@@ -13,11 +13,62 @@ restart budget is exhausted, then apply the terminal policy (default:
 
 Heal strategies (all implemented + tested): subprocess supervision, contracts
 + recovery, checkpoint/rollback, and binary integrity. Reliability extras cover
-class contracts, ATC, Ravenscar subset, recovery blocks, N-version, modes, and
-more — see the featureset checklist.
+class contracts, ATC, Ravenscar subset, hang timeout, recovery blocks,
+N-version, modes, and more — see the featureset checklist.
 
 **Self-heal:** Lovelacer can verify/restore its own on-disk image (and optional
 config) and run built-in self-checks — `docs/self_heal.rst <docs/self_heal.rst>`_.
+
+Crash, hang, and “preemptive” abort
+-----------------------------------
+
+Lovelacer’s **real preemption boundary is the OS process**, not a Rust thread.
+
+**Crashes / non-zero exits**
+  Under ``subprocess_supervisor``, the parent spawns a worker, reaps it on
+  exit/signal, classifies a ``Fault``, and **kills-and-restarts** within
+  ``restart_budget`` (optional OTP-style ``restart_window``). This is the
+  default running-system model for crashing workers.
+
+**Hangs / wedged workers**
+  Set ``hang_timeout`` / KDL ``hang_timeout_ms`` (``0`` = disabled). When the
+  wall clock elapses, the supervisor sends **SIGTERM**, waits ``kill_grace`` /
+  ``kill_grace_ms``, then **SIGKILL**, records ``FaultKind::Hang``, and heals
+  with a fresh spawn. Soft-fault IPC is read **after** the child exits so a
+  hung worker cannot block the parent on the pipe. See
+  `docs/architecture.rst <docs/architecture.rst>`_.
+
+**Cooperative ATC (in-process)**
+  ``AbortToken`` / ``run_until_abort_or_done`` is **cooperative**: units must
+  poll the token. A tight loop that never checks will not stop. This matches
+  safe Rust in one address space; it is **not** Ada-style asynchronous abort of
+  an arbitrary thread.
+
+**How to get actual preemption**
+  * Prefer **subprocess isolation** for anything that can hang or corrupt
+    state; use hang timeout as the force-kill path (already implemented).
+  * Treat in-process supervision as tests / short trusted units only.
+  * Do **not** expect OS thread cancel (``pthread_cancel`` / abrupt thread
+    kill) against arbitrary Rust — that is undefined behavior around locks,
+    allocators, and TLS, and is out of scope.
+  * For finer kill than “whole supervisor process”: put each unit (or ATC
+    region) in its **own child process / job**, and abort by killing that
+    child (same SIGTERM→SIGKILL path). Optional host OS tools (Linux cgroups,
+    Windows Job Objects) can kill process trees; Lovelacer’s contract remains
+    “killable boundary = process (or job), not thread.”
+  * Async/`select` cancellation is a useful middle ground for structured
+    concurrency, but it is still cooperative at the language level.
+
+**Related honesty limits**
+  * **Ravenscar** here is a **profile subset** (``RavenscarSet``), not a full
+    Ravenscar runtime — `docs/ravenscar.rst <docs/ravenscar.rst>`_.
+  * **AORTE** is an assurance **story** (assume/guarantee/tests/evidence), not
+    an end-to-end SPARK proof — `docs/aorte.rst <docs/aorte.rst>`_.
+  * **Self-heal** repairs **on-disk** image/config using intact in-memory code;
+    in-RAM corruption still needs an **outer** supervisor (another Lovelacer
+    process or OS watchdog) — `docs/self_heal.rst <docs/self_heal.rst>`_.
+  * Host ``lovelacer`` may allocate; freestanding vocabulary lives in
+    ``lovelacer-core`` (``no_std``) — `docs/compliance.rst <docs/compliance.rst>`_.
 
 Documentation index
 -------------------
