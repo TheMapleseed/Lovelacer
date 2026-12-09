@@ -224,9 +224,18 @@ pub fn try_run_as_worker() -> bool {
     if name.is_empty() {
         return false;
     }
-    if let Err(err) = verify_worker_auth() {
-        eprintln!("lovelacer worker auth failed: {err}");
-        worker_process_exit(127);
+    // Missing AUTH_FD + WORKER is treated as a host env spoof: do not exit the
+    // supervisor. AUTH_FD present but invalid means a broken/forged worker.
+    match verify_worker_auth() {
+        Ok(()) => {}
+        Err(err) if worker_auth_fd_absent() => {
+            eprintln!("lovelacer: ignoring {WORKER_ENV} without supervisor auth FD ({err})");
+            return false;
+        }
+        Err(err) => {
+            eprintln!("lovelacer worker auth failed: {err}");
+            worker_process_exit(127);
+        }
     }
 
     let result = run_registered(&name);
@@ -253,6 +262,10 @@ fn worker_process_exit(code: i32) -> ! {
     std::process::exit(code);
 }
 
+fn worker_auth_fd_absent() -> bool {
+    std::env::var_os(WORKER_AUTH_FD_ENV).is_none()
+}
+
 fn verify_worker_auth() -> Result<()> {
     #[cfg(unix)]
     {
@@ -272,20 +285,42 @@ fn verify_worker_auth() -> Result<()> {
                 "invalid {WORKER_AUTH_FD_ENV}"
             )));
         }
+        // SAFETY: zeroed libc::stat for fstat output.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fstat on inherited AUTH_FD from the supervisor.
+        let rc = unsafe { libc::fstat(fd, &mut st) };
+        if rc != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFIFO {
+            return Err(Error::InvalidArgument(
+                "worker auth FD must be a pipe from the supervisor".into(),
+            ));
+        }
         // SAFETY: FD was inherited from the supervisor spawn of this worker.
         let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
         let mut hdr = [0u8; 4];
         file.read_exact(&mut hdr).map_err(Error::Io)?;
         if &hdr != WORKER_AUTH_MAGIC {
-            // Avoid closing a bogus FD if magic mismatched on stdin etc.
             let _ = file.into_raw_fd();
             return Err(Error::InvalidArgument("worker auth magic mismatch".into()));
         }
         let mut token = [0u8; 32];
         file.read_exact(&mut token).map_err(Error::Io)?;
-        // Consume and drop the auth FD (do not keep it open).
+        // Auth record must be exactly magic+token then EOF (parent closed writer).
+        let mut extra = [0u8; 1];
+        match file.read(&mut extra).map_err(Error::Io)? {
+            0 => {}
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "worker auth FD has trailing data".into(),
+                ));
+            }
+        }
         drop(file);
-        let _ = token;
+        // Token entropy proves a live supervisor-written pipe, not a static file.
+        if token.iter().all(|b| *b == 0) {
+            return Err(Error::InvalidArgument(
+                "worker auth token must be non-zero".into(),
+            ));
+        }
         Ok(())
     }
     #[cfg(not(unix))]

@@ -66,6 +66,7 @@ fn main() {
         expected_config_digest: None,
         reexec_after_image_restore: true,
         restart_budget: 2,
+        allowed_path_roots: Vec::new(),
     }) {
         Ok(report) => {
             eprintln!("self_heal_reexec_fixture: unexpected return {report:?}");

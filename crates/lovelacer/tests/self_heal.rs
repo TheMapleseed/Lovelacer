@@ -57,6 +57,7 @@ fn self_heal_restores_corrupted_image() {
         expected_config_digest: None,
         reexec_after_image_restore: false,
         restart_budget: 2,
+        allowed_path_roots: Vec::new(),
     })
     .expect("self_heal");
 
@@ -84,6 +85,7 @@ fn self_heal_clean_image_no_restore() {
         expected_config_digest: None,
         reexec_after_image_restore: false,
         restart_budget: 1,
+        allowed_path_roots: Vec::new(),
     })
     .expect("self_heal");
 
@@ -113,6 +115,7 @@ fn self_heal_restores_config_sibling() {
         expected_config_digest: Some(seal_bytes(b"strategy \"subprocess_supervisor\"\n")),
         reexec_after_image_restore: false,
         restart_budget: 2,
+        allowed_path_roots: Vec::new(),
     })
     .expect("self_heal");
 
@@ -146,6 +149,7 @@ fn self_heal_image_and_config_both_corrupt() {
         expected_config_digest: Some(seal_bytes(cfg_bytes)),
         reexec_after_image_restore: false,
         restart_budget: 3,
+        allowed_path_roots: Vec::new(),
     })
     .unwrap();
 
@@ -177,6 +181,7 @@ fn self_heal_repeated_corruption_storm() {
             expected_config_digest: None,
             reexec_after_image_restore: false,
             restart_budget: 2,
+            allowed_path_roots: Vec::new(),
         })
         .unwrap();
         assert!(report.image_restored, "round {round}");
@@ -237,6 +242,7 @@ fn engine_explicit_self_heal_api() {
             expected_config_digest: None,
             reexec_after_image_restore: false,
             restart_budget: 2,
+            allowed_path_roots: Vec::new(),
         })
         .unwrap();
     assert!(report.image_restored);
@@ -310,6 +316,7 @@ fn self_checks_detect_corrupt_then_pass_after_heal() {
         expected_config_digest: None,
         reexec_after_image_restore: false,
         restart_budget: 2,
+        allowed_path_roots: Vec::new(),
     })
     .unwrap();
     assert!(heal.image_restored);
@@ -358,6 +365,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
         expected_config_digest: None,
         reexec_after_image_restore: false,
         restart_budget: 2,
+        allowed_path_roots: Vec::new(),
     })
     .unwrap();
 
@@ -430,6 +438,7 @@ fn self_heal_missing_known_good_errors() {
         expected_config_digest: None,
         reexec_after_image_restore: false,
         restart_budget: 1,
+        allowed_path_roots: Vec::new(),
     })
     .unwrap_err();
     assert!(err.to_string().contains("known-good"));

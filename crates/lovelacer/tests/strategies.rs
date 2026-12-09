@@ -123,6 +123,7 @@ fn binary_integrity_restores_known_good() {
         artifact_path: Some(artifact.clone()),
         known_good_path: Some(good),
         expected_digest: Some(expected),
+        allowed_path_roots: Vec::new(),
     });
 
     fn unit() -> Result<(), String> {

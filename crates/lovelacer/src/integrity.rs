@@ -1,11 +1,14 @@
 //! Binary / artifact integrity helpers (SHA-256 verify + restore).
 
 use crate::error::{Error, Result};
-use crate::paths::{distinct_file_pair, require_existing_file};
+use crate::paths::{
+    create_exclusive_regular, distinct_file_pair, ensure_under_roots, reject_symlink,
+    require_existing_file,
+};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -83,6 +86,8 @@ pub struct IntegrityPolicy {
     pub known_good_path: Option<PathBuf>,
     /// Expected digest; when `None`, captured on first [`prepare_digest`].
     pub expected_digest: Option<IntegrityDigest>,
+    /// Optional path roots; empty disables the restriction.
+    pub allowed_path_roots: Vec<PathBuf>,
 }
 
 fn policy() -> &'static Mutex<IntegrityPolicy> {
@@ -225,6 +230,8 @@ pub fn restore_from_known_good() -> Result<()> {
         ));
     };
     let artifact_raw = resolve_artifact_path()?;
+    ensure_under_roots(good_raw, &policy.allowed_path_roots)?;
+    ensure_under_roots(&artifact_raw, &policy.allowed_path_roots)?;
     let (good, artifact) = distinct_file_pair(good_raw, &artifact_raw)?;
 
     // TOCTOU guard: known-good must still match the sealed digest.
@@ -236,15 +243,23 @@ pub fn restore_from_known_good() -> Result<()> {
     }
     // Re-confirm path is still a regular file after digest read.
     let _ = require_existing_file(&good)?;
+    reject_symlink(&artifact)?;
 
-    let mut tmp = artifact.clone();
-    let mut tmp_name = tmp
-        .file_name()
-        .map(|s| s.to_os_string())
-        .unwrap_or_else(|| "lovelacer_restore".into());
-    tmp_name.push(".restore_tmp");
-    tmp.set_file_name(tmp_name);
-    fs::copy(&good, &tmp).map_err(Error::Io)?;
+    let tmp = random_sidecar_path(&artifact, "stage")?;
+    let bak = random_sidecar_path(&artifact, "bak")?;
+    {
+        let mut out = create_exclusive_regular(&tmp)?;
+        let mut input = fs::File::open(&good).map_err(Error::Io)?;
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = input.read(&mut buf).map_err(Error::Io)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(Error::Io)?;
+        }
+        out.flush().map_err(Error::Io)?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -253,7 +268,6 @@ pub fn restore_from_known_good() -> Result<()> {
             .unwrap_or(0o755);
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
     }
-    // Hash the staged temp before publishing.
     let staged = digest_file(&tmp)?;
     if staged != expected {
         let _ = fs::remove_file(&tmp);
@@ -261,18 +275,52 @@ pub fn restore_from_known_good() -> Result<()> {
             "reported:integrity staged restore digest mismatch expected={expected} actual={staged}"
         )));
     }
+
+    let had_artifact = artifact.exists();
+    if had_artifact {
+        reject_symlink(&artifact)?;
+        fs::rename(&artifact, &bak).map_err(Error::Io)?;
+    }
     if let Err(err) = fs::rename(&tmp, &artifact) {
         let _ = fs::remove_file(&tmp);
+        if had_artifact {
+            let _ = fs::rename(&bak, &artifact);
+        }
         return Err(Error::Io(err));
     }
     let after = digest_file(&artifact)?;
     if after != expected {
+        let _ = fs::remove_file(&artifact);
+        if had_artifact {
+            let _ = fs::rename(&bak, &artifact);
+        }
         return Err(Error::Internal(format!(
             "reported:integrity post-restore digest mismatch expected={expected} actual={after}"
         )));
     }
+    if had_artifact {
+        let _ = fs::remove_file(&bak);
+    }
     LAST_RESTORE.store(true, Ordering::SeqCst);
-    // Keep the sealed expected digest; do not reseal to a drifted source.
     lock_policy().expected_digest = Some(expected);
     Ok(())
+}
+
+fn random_sidecar_path(artifact: &Path, tag: &str) -> Result<PathBuf> {
+    let mut rand = [0u8; 8];
+    getrandom::getrandom(&mut rand)
+        .map_err(|err| Error::Io(std::io::Error::other(format!("getrandom failed: {err}"))))?;
+    let mut hex = String::with_capacity(16);
+    for b in rand {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    let stem = artifact
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "lovelacer".into());
+    let name = format!("{stem}.lovelacer-{tag}-{hex}");
+    let mut out = artifact.to_path_buf();
+    out.set_file_name(name);
+    reject_symlink(&out)?;
+    Ok(out)
 }

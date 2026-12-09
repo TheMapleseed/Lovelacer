@@ -189,6 +189,7 @@ impl Engine {
                 expected_config_digest: None,
                 reexec_after_image_restore: config.self_heal_reexec,
                 restart_budget: config.restart_budget,
+                allowed_path_roots: config.allowed_path_roots.clone(),
             })?;
         }
         let registry = StrategyRegistry::new();
@@ -199,7 +200,10 @@ impl Engine {
             SubprocessSupervisor::new()
         };
         subprocess.worker_exe = match config.worker_exe.as_ref() {
-            Some(path) => Some(crate::paths::require_worker_exe(path)?),
+            Some(path) => {
+                crate::paths::ensure_under_roots(path, &config.allowed_path_roots)?;
+                Some(crate::paths::require_worker_exe(path)?)
+            }
             None => None,
         };
         subprocess.hang_timeout = config.hang_timeout;

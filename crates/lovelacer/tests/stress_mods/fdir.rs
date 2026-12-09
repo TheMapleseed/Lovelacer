@@ -207,6 +207,7 @@ fn stress_self_heal_and_integrity_churn() {
             expected_config_digest: None,
             reexec_after_image_restore: false,
             restart_budget: 2,
+            allowed_path_roots: Vec::new(),
         })
         .unwrap();
         assert!(report.image_restored);
@@ -218,6 +219,7 @@ fn stress_self_heal_and_integrity_churn() {
             artifact_path: Some(artifact.clone()),
             known_good_path: Some(good),
             expected_digest: Some(seal_bytes(b"STRESS-GOOD")),
+            allowed_path_roots: Vec::new(),
         });
         let engine = Engine::builder()
             .strategy(StrategyKind::BinaryIntegrity)

@@ -11,6 +11,8 @@ lovelacer {
     // Hang kill: 0 disables; otherwise force-kill wedged workers (SIGTERM→SIGKILL).
     // hang_timeout_ms 5000
     // kill_grace_ms 200
+    // Optional path allowlist for worker_exe / self-heal (repeatable).
+    // allowed_path_root "/opt/app"
     // Self-heal: verify/restore this binary from a known-good sibling.
     // self_heal {
     //     known_good "/opt/app/lovelacer.known_good"

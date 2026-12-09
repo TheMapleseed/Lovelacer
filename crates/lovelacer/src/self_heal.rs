@@ -19,7 +19,7 @@ use crate::integrity::{
     IntegrityDigest, IntegrityPolicy, clear_integrity_policy, clear_restore_flag, digest_file,
     last_restore_occurred, set_integrity_policy,
 };
-use crate::paths::{distinct_file_pair, require_existing_file};
+use crate::paths::{distinct_file_pair, ensure_under_roots, require_existing_file};
 use crate::unit::register_unit;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -60,6 +60,8 @@ pub struct SelfHealConfig {
     pub reexec_after_image_restore: bool,
     /// Restart budget for self-heal attempts.
     pub restart_budget: u32,
+    /// Optional path roots (empty = unrestricted trusted-host selection).
+    pub allowed_path_roots: Vec<PathBuf>,
 }
 
 impl SelfHealConfig {
@@ -85,6 +87,7 @@ impl SelfHealConfig {
             expected_config_digest: None,
             reexec_after_image_restore: reexec,
             restart_budget: 3,
+            allowed_path_roots: Vec::new(),
         })
     }
 
@@ -134,6 +137,7 @@ fn integrity_engine(budget: u32) -> Result<Engine> {
         worker_exe: None,
         hang_timeout: Duration::ZERO,
         kill_grace: Duration::from_millis(50),
+        allowed_path_roots: Vec::new(),
         self_heal_known_good: None,
         self_heal_artifact: None,
         self_heal_config: None,
@@ -156,6 +160,7 @@ fn seal_image_digest(cfg: &SelfHealConfig) -> Result<IntegrityDigest> {
 pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
     clear_restore_flag();
 
+    ensure_under_roots(&cfg.known_good_path, &cfg.allowed_path_roots)?;
     let known_good = require_existing_file(&cfg.known_good_path).map_err(|err| match err {
         Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
             Error::InvalidArgument(format!(
@@ -181,12 +186,14 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
         .artifact_path
         .clone()
         .map_or_else(|| std::env::current_exe().map_err(Error::Io), Ok)?;
+    ensure_under_roots(&artifact_raw, &cfg.allowed_path_roots)?;
     let (known_good, artifact) = distinct_file_pair(&known_good, &artifact_raw)?;
 
     set_integrity_policy(IntegrityPolicy {
         artifact_path: Some(artifact),
         known_good_path: Some(known_good.clone()),
         expected_digest: Some(expected),
+        allowed_path_roots: cfg.allowed_path_roots.clone(),
     });
 
     register_unit(SELF_IMAGE_UNIT, self_image_unit);
@@ -227,10 +234,12 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
             None
         };
 
+        ensure_under_roots(&config_path, &cfg.allowed_path_roots)?;
         set_integrity_policy(IntegrityPolicy {
             artifact_path: Some(config_path),
             known_good_path: known_good_cfg,
             expected_digest: Some(expected_cfg),
+            allowed_path_roots: cfg.allowed_path_roots.clone(),
         });
         register_unit(SELF_CONFIG_UNIT, self_config_unit);
         let cfg_engine = integrity_engine(cfg.restart_budget)?;

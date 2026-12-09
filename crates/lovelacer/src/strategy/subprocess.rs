@@ -256,6 +256,18 @@ fn write_worker_auth_pipe() -> Result<OwnedFd> {
 
 #[cfg(unix)]
 fn terminate_unix(child: &mut Child, kill_grace: Duration) -> Result<()> {
+    // Re-check liveness immediately before signaling to shrink the reuse window.
+    if child.try_wait().map_err(Error::Io)?.is_some() {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if terminate_linux_pidfd(child, kill_grace)? {
+            return Ok(());
+        }
+    }
+
     let pid = child.id() as libc::pid_t;
     // Prefer process-group signal (we spawned with process_group(0)).
     // SAFETY: negative pgid signals the worker's group created at spawn.
@@ -276,12 +288,65 @@ fn terminate_unix(child: &mut Child, kill_grace: Duration) -> Result<()> {
         thread::sleep(HANG_POLL_SLICE);
     }
 
+    if child.try_wait().map_err(Error::Io)?.is_some() {
+        return Ok(());
+    }
     // SAFETY: escalate to the worker process group created at spawn.
     let _ = unsafe { libc::kill(-pid, libc::SIGKILL) };
     // SAFETY: escalate to the tracked child pid after grace.
     let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
     let _ = child.wait();
     Ok(())
+}
+
+/// Linux pidfd-based terminate. Returns `true` when pidfd path was used.
+#[cfg(target_os = "linux")]
+fn terminate_linux_pidfd(child: &mut Child, kill_grace: Duration) -> Result<bool> {
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: pidfd_open on a live child pid we still own.
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_i32) };
+    if pidfd < 0 {
+        return Ok(false);
+    }
+    let pidfd = pidfd as i32;
+    // SAFETY: pidfd_send_signal to the pidfd referencing this child.
+    let _ = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd,
+            libc::SIGTERM,
+            std::ptr::null_mut::<libc::c_void>(),
+            0_i32,
+        )
+    };
+    let grace_deadline = Instant::now() + kill_grace;
+    let mut grace_iters = 0u32;
+    while grace_iters < MAX_HANG_POLL_ITERS {
+        grace_iters = grace_iters.saturating_add(1);
+        if child.try_wait().map_err(Error::Io)?.is_some() {
+            // SAFETY: close pidfd we opened.
+            let _ = unsafe { libc::close(pidfd) };
+            return Ok(true);
+        }
+        if Instant::now() >= grace_deadline {
+            break;
+        }
+        thread::sleep(HANG_POLL_SLICE);
+    }
+    // SAFETY: escalate via the same pidfd (no PID reuse).
+    let _ = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd,
+            libc::SIGKILL,
+            std::ptr::null_mut::<libc::c_void>(),
+            0_i32,
+        )
+    };
+    let _ = child.wait();
+    // SAFETY: close pidfd we opened.
+    let _ = unsafe { libc::close(pidfd) };
+    Ok(true)
 }
 
 #[cfg(unix)]

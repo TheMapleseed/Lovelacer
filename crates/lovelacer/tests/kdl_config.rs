@@ -30,6 +30,26 @@ lovelacer {
     assert_eq!(cfg.restart_window_max, 2);
     assert_eq!(cfg.hang_timeout.as_millis(), 250);
     assert_eq!(cfg.kill_grace.as_millis(), 75);
+    assert!(cfg.allowed_path_roots.is_empty());
+}
+
+#[test]
+fn parses_allowed_path_roots() {
+    let cfg = load_kdl_str(
+        r#"
+lovelacer {
+    allowed_path_root "/opt/app"
+    allowed_path_root "/var/lib/lovelacer"
+}
+"#,
+    )
+    .expect("parse");
+    assert_eq!(cfg.allowed_path_roots.len(), 2);
+    assert_eq!(cfg.allowed_path_roots[0].to_string_lossy(), "/opt/app");
+    assert_eq!(
+        cfg.allowed_path_roots[1].to_string_lossy(),
+        "/var/lib/lovelacer"
+    );
 }
 
 #[test]

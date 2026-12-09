@@ -122,6 +122,7 @@ fn config_from_c(c: &LovelacerConfig) -> Result<EngineConfig, c_int> {
         worker_exe: None,
         hang_timeout: Duration::from_millis(u64::from(c.hang_timeout_ms)),
         kill_grace: Duration::from_millis(u64::from(c.kill_grace_ms)),
+        allowed_path_roots: Vec::new(),
         self_heal_known_good: None,
         self_heal_artifact: None,
         self_heal_config: None,
@@ -413,6 +414,7 @@ pub unsafe extern "C" fn lovelacer_self_heal_ex(params: *const LovelacerSelfHeal
         expected_config_digest: None,
         reexec_after_image_restore: params.reexec != 0,
         restart_budget: budget,
+        allowed_path_roots: Vec::new(),
     }) {
         Ok(_) => LOVELACER_OK,
         Err(err) => map_error(err),

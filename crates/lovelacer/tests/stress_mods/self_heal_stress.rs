@@ -46,6 +46,7 @@ fn stress_self_heal_on_self_storm() {
             expected_config_digest: None,
             reexec_after_image_restore: false,
             restart_budget: 3,
+            allowed_path_roots: Vec::new(),
         })
         .unwrap();
         assert!(report.image_restored);
@@ -130,6 +131,7 @@ fn stress_self_health_monitor_detect_heal_cycle() {
             expected_config_digest: None,
             reexec_after_image_restore: false,
             restart_budget: 2,
+            allowed_path_roots: Vec::new(),
         })
         .unwrap();
 

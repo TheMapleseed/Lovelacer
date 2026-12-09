@@ -44,9 +44,12 @@ Subprocess supervisor
    spawned in their own process group for hang SIGTERM/SIGKILL.
 5. Parent maps exit / signal / hang / IPC message to ``Fault``, then heals.
 
-Integrity digests are **SHA-256**. Restore re-verifies the known-good digest
-against the sealed expectation before and after replace (no reseal-to-attacker).
-Paths for known-good / artifact / ``worker_exe`` are canonicalized.
+Integrity digests are **SHA-256**. Restore stages via an exclusive
+non-symlink temp file, keeps a backup for rollback on post-publish mismatch,
+and re-verifies digests against the sealed expectation (no reseal-to-attacker).
+Paths for known-good / artifact / ``worker_exe`` reject symlinks and may be
+constrained with KDL ``allowed_path_root`` (repeatable; empty = unrestricted
+trusted-host selection).
 
 ``hang_timeout`` of zero (default) waits until the child exits — crash restart
 only. Set a positive timeout for hang detection on running systems.

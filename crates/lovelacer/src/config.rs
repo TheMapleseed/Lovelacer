@@ -102,6 +102,10 @@ pub struct EngineConfig {
     pub hang_timeout: Duration,
     /// After a hang, wait this long after SIGTERM before SIGKILL (Unix).
     pub kill_grace: Duration,
+    /// When non-empty, integrity / worker / self-heal paths must stay under
+    /// one of these roots (after canonicalize). Empty preserves unrestricted
+    /// trusted-host path selection.
+    pub allowed_path_roots: Vec<PathBuf>,
     /// When set, [`crate::Engine::from_config`] runs self-heal against this
     /// known-good image before returning.
     pub self_heal_known_good: Option<PathBuf>,
@@ -127,6 +131,7 @@ impl Default for EngineConfig {
             worker_exe: None,
             hang_timeout: Duration::ZERO,
             kill_grace: Duration::from_millis(200),
+            allowed_path_roots: Vec::new(),
             self_heal_known_good: None,
             self_heal_artifact: None,
             self_heal_config: None,
@@ -228,6 +233,13 @@ fn apply_config_field(args: ConfigFieldArgs<'_>) -> Result<()> {
         "kill_grace_ms" => {
             let ms = entry_u32(node, "kill_grace_ms")?;
             cfg.kill_grace = Duration::from_millis(u64::from(ms));
+        }
+        "allowed_path_root" => {
+            if let Some(entry) = node.entries().first() {
+                if let Some(s) = entry.value().as_string() {
+                    cfg.allowed_path_roots.push(PathBuf::from(s));
+                }
+            }
         }
         "self_heal" => apply_self_heal_node(node, cfg)?,
         other => {
