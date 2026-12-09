@@ -1,0 +1,11 @@
+// Lovelacer example configuration (KDL).
+// Defaults without this file: subprocess_supervisor, budget 3, abort_process.
+
+lovelacer {
+    strategy "subprocess_supervisor"
+    restart_budget 3
+    terminal "return_error"
+    backoff_ms 50
+    // Set true only for tests / constrained hosts (no process isolation).
+    in_process #false
+}

@@ -1,0 +1,4 @@
+# MSRV is rust-version 1.85 (edition 2024). CI builds on stable with fmt/clippy.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

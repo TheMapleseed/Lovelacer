@@ -1,0 +1,30 @@
+[package]
+name = "lovelacer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Ada-inspired configurable self-healing for Rust and C hosts"
+readme = false
+
+[dependencies]
+inventory.workspace = true
+kdl.workspace = true
+thiserror.workspace = true
+libc.workspace = true
+lovelacer-macros = { workspace = true, optional = true }
+
+[features]
+default = ["macros"]
+macros = ["dep:lovelacer-macros"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lib]
+name = "lovelacer"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

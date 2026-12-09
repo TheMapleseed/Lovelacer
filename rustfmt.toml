@@ -1,0 +1,12 @@
+# NASA-aligned *stable* rustfmt baseline
+# (How-to-properly-format-code-for-space / nasaC rust/style_formatting.md §1.1)
+edition = "2024"
+style_edition = "2024"
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"
+use_small_heuristics = "Default"
+fn_params_layout = "Tall"
+reorder_imports = true
+reorder_modules = true

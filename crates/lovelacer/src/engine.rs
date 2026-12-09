@@ -1,0 +1,235 @@
+//! Policy engine: select strategy, run units, apply terminal policy.
+
+use crate::config::{EngineConfig, StrategyKind, TerminalPolicy, load_kdl};
+use crate::error::{Error, Result};
+use crate::strategy::{
+    FaultEvent, HealContext, HealStrategy, StrategyOutcome, StrategyRegistry, SubprocessSupervisor,
+};
+use crate::unit::{UnitId, try_run_as_worker};
+use std::path::Path;
+
+/// Outcome of a supervised unit run after heal attempts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// Unit completed successfully (possibly after restarts).
+    Success {
+        /// How many restarts were required.
+        restarts: u32,
+    },
+    /// Unit was disabled after budget exhaustion under [`TerminalPolicy::Degrade`].
+    Degraded {
+        /// Restarts performed before degrade.
+        restarts: u32,
+        /// Last fault message.
+        detail: String,
+    },
+}
+
+/// Fluent builder for [`Engine`].
+#[derive(Debug, Default)]
+pub struct EngineBuilder {
+    config: EngineConfig,
+}
+
+impl EngineBuilder {
+    /// Start from defaults (subprocess supervisor, budget 3, abort).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replace the entire config.
+    pub fn config(mut self, config: EngineConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Select heal strategy.
+    pub fn strategy(mut self, strategy: StrategyKind) -> Self {
+        self.config.strategy = strategy;
+        self
+    }
+
+    /// Set restart budget.
+    pub fn restart_budget(mut self, budget: u32) -> Self {
+        self.config.restart_budget = budget;
+        self
+    }
+
+    /// Set terminal policy.
+    pub fn terminal(mut self, terminal: TerminalPolicy) -> Self {
+        self.config.terminal = terminal;
+        self
+    }
+
+    /// Set restart backoff.
+    pub fn backoff(mut self, backoff: std::time::Duration) -> Self {
+        self.config.backoff = backoff;
+        self
+    }
+
+    /// Run subprocess strategy in-process (tests).
+    pub fn in_process(mut self, yes: bool) -> Self {
+        self.config.in_process = yes;
+        self
+    }
+
+    /// Load overrides from a KDL file.
+    pub fn from_kdl_file(mut self, path: impl AsRef<Path>) -> Result<Self> {
+        self.config = load_kdl(path)?;
+        Ok(self)
+    }
+
+    /// Build the engine.
+    pub fn build(self) -> Result<Engine> {
+        Engine::from_config(self.config)
+    }
+}
+
+/// Policy engine that runs named units under a heal strategy.
+pub struct Engine {
+    config: EngineConfig,
+    registry: StrategyRegistry,
+    subprocess: SubprocessSupervisor,
+}
+
+impl Engine {
+    /// Builder entry point.
+    pub fn builder() -> EngineBuilder {
+        EngineBuilder::new()
+    }
+
+    /// Defaults with no config file.
+    pub fn with_defaults() -> Result<Self> {
+        Self::from_config(EngineConfig::default())
+    }
+
+    /// Construct from an explicit config.
+    pub fn from_config(config: EngineConfig) -> Result<Self> {
+        let registry = StrategyRegistry::new();
+        // Eagerly validate that the selected strategy is available.
+        let _ = registry.get(config.strategy)?;
+        let subprocess = if config.in_process {
+            SubprocessSupervisor::in_process()
+        } else {
+            SubprocessSupervisor::new()
+        };
+        Ok(Self {
+            config,
+            registry,
+            subprocess,
+        })
+    }
+
+    /// Load from KDL path, falling back to defaults if the path is missing when
+    /// `optional` is true.
+    pub fn from_kdl_path(path: impl AsRef<Path>, optional: bool) -> Result<Self> {
+        let path = path.as_ref();
+        if path.exists() {
+            Self::from_config(load_kdl(path)?)
+        } else if optional {
+            Self::with_defaults()
+        } else {
+            Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("config not found: {}", path.display()),
+            )))
+        }
+    }
+
+    /// Borrow the active config.
+    pub fn config(&self) -> &EngineConfig {
+        &self.config
+    }
+
+    /// If this process is a worker child, run the unit and exit.
+    ///
+    /// Hosts should call this once at startup before other initialization that
+    /// must not run in the worker.
+    pub fn enter_worker_if_needed() {
+        let _ = try_run_as_worker();
+    }
+
+    /// Run a named registered unit under the configured strategy.
+    pub fn run_unit(&self, name: impl Into<UnitId>) -> Result<RunOutcome> {
+        let unit = name.into();
+        let mut ctx = HealContext::new(unit.clone(), self.config.restart_budget);
+        ctx.backoff = self.config.backoff;
+
+        let strategy: &dyn HealStrategy =
+            if self.config.strategy == StrategyKind::SubprocessSupervisor {
+                &self.subprocess
+            } else {
+                self.registry.get(self.config.strategy)?
+            };
+
+        strategy.prepare(&mut ctx)?;
+
+        // Power of 10 Rule 2: named upper bound (initial attempt + restart budget).
+        let max_attempts = self.config.restart_budget.saturating_add(1);
+        let mut attempt_index = 0u32;
+        while attempt_index < max_attempts {
+            attempt_index = attempt_index.saturating_add(1);
+            match strategy.run(&mut ctx)? {
+                StrategyOutcome::Success => {
+                    strategy.shutdown(&mut ctx)?;
+                    return Ok(RunOutcome::Success {
+                        restarts: ctx.restart_count,
+                    });
+                }
+                StrategyOutcome::Faulted(fault) => {
+                    strategy.on_fault(FaultEvent {
+                        ctx: &mut ctx,
+                        fault: &fault,
+                    })?;
+                    if attempt_index < max_attempts && ctx.can_restart() {
+                        strategy.heal(FaultEvent {
+                            ctx: &mut ctx,
+                            fault: &fault,
+                        })?;
+                        continue;
+                    }
+                    // Budget exhausted — keep diagnostics without consuming another restart slot.
+                    ctx.last_fault = Some(fault.clone());
+                    strategy.shutdown(&mut ctx)?;
+                    return self.apply_terminal(TerminalApplication {
+                        ctx: &ctx,
+                        fault: &fault,
+                    });
+                }
+            }
+        }
+
+        Err(Error::Internal(
+            "heal loop exited without success or terminal policy".into(),
+        ))
+    }
+
+    fn apply_terminal(&self, args: TerminalApplication<'_>) -> Result<RunOutcome> {
+        let detail = args.fault.to_string();
+        match self.config.terminal {
+            TerminalPolicy::AbortProcess => {
+                eprintln!(
+                    "lovelacer: restart budget exhausted for unit '{}': {detail}",
+                    args.ctx.unit
+                );
+                // Host-supervisor terminal: process abort (no unwind). Audited exception to
+                // clippy::exit family — abort is the configured fail-safe.
+                std::process::abort();
+            }
+            TerminalPolicy::ReturnError => Err(Error::BudgetExhausted {
+                unit: args.ctx.unit.0.clone(),
+                detail,
+            }),
+            TerminalPolicy::Degrade => Ok(RunOutcome::Degraded {
+                restarts: args.ctx.restart_count,
+                detail,
+            }),
+        }
+    }
+}
+
+/// Arguments for terminal-policy application (≤2 parameters including ``self``).
+struct TerminalApplication<'a> {
+    ctx: &'a HealContext,
+    fault: &'a crate::fault::Fault,
+}

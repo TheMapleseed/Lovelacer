@@ -1,0 +1,271 @@
+//! C ABI for Lovelacer.
+//!
+//! # Host startup order
+//!
+//! 1. Register every unit (`lovelacer_register_unit`).
+//! 2. Call `lovelacer_maybe_run_worker` (exits if this process is a child).
+//! 3. Create an engine (`lovelacer_engine_new` / `lovelacer_engine_from_kdl`).
+//! 4. Run units with `lovelacer_run_unit`.
+
+#![allow(clippy::missing_safety_doc)]
+
+use lovelacer::{
+    CUnitRegistration, Engine, EngineConfig, StrategyKind, TerminalPolicy, register_c_unit,
+    try_run_as_worker,
+};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr;
+use std::time::Duration;
+
+/// Success.
+pub const LOVELACER_OK: c_int = 0;
+/// Generic failure / invalid argument.
+pub const LOVELACER_ERR: c_int = 1;
+/// Unknown unit.
+pub const LOVELACER_ERR_UNKNOWN_UNIT: c_int = 2;
+/// Restart budget exhausted (terminal return_error).
+pub const LOVELACER_ERR_BUDGET: c_int = 3;
+/// Strategy unavailable / stub.
+pub const LOVELACER_ERR_STRATEGY: c_int = 4;
+/// Configuration error.
+pub const LOVELACER_ERR_CONFIG: c_int = 5;
+/// Unit degraded (terminal degrade) — not a hard failure.
+pub const LOVELACER_DEGRADED: c_int = 10;
+
+/// Strategy: subprocess supervisor (default).
+pub const LOVELACER_STRATEGY_SUBPROCESS: c_int = 0;
+/// Strategy: contracts recovery (stub).
+pub const LOVELACER_STRATEGY_CONTRACTS: c_int = 1;
+/// Strategy: checkpoint rollback (stub).
+pub const LOVELACER_STRATEGY_CHECKPOINT: c_int = 2;
+/// Strategy: binary integrity (stub).
+pub const LOVELACER_STRATEGY_INTEGRITY: c_int = 3;
+
+/// Terminal: abort process (default).
+pub const LOVELACER_TERMINAL_ABORT: c_int = 0;
+/// Terminal: return error to caller.
+pub const LOVELACER_TERMINAL_RETURN_ERROR: c_int = 1;
+/// Terminal: degrade unit and continue.
+pub const LOVELACER_TERMINAL_DEGRADE: c_int = 2;
+
+/// C configuration mirror of [`EngineConfig`].
+#[repr(C)]
+pub struct LovelacerConfig {
+    /// One of `LOVELACER_STRATEGY_*`.
+    pub strategy: c_int,
+    /// Restart budget (default 3).
+    pub restart_budget: u32,
+    /// One of `LOVELACER_TERMINAL_*`.
+    pub terminal: c_int,
+    /// Backoff between restarts in milliseconds.
+    pub backoff_ms: u32,
+    /// Non-zero to run the subprocess strategy in-process.
+    pub in_process: c_int,
+}
+
+impl Default for LovelacerConfig {
+    fn default() -> Self {
+        Self {
+            strategy: LOVELACER_STRATEGY_SUBPROCESS,
+            restart_budget: 3,
+            terminal: LOVELACER_TERMINAL_ABORT,
+            backoff_ms: 50,
+            in_process: 0,
+        }
+    }
+}
+
+fn strategy_from_c(v: c_int) -> Option<StrategyKind> {
+    match v {
+        LOVELACER_STRATEGY_SUBPROCESS => Some(StrategyKind::SubprocessSupervisor),
+        LOVELACER_STRATEGY_CONTRACTS => Some(StrategyKind::ContractsRecovery),
+        LOVELACER_STRATEGY_CHECKPOINT => Some(StrategyKind::CheckpointRollback),
+        LOVELACER_STRATEGY_INTEGRITY => Some(StrategyKind::BinaryIntegrity),
+        _ => None,
+    }
+}
+
+fn terminal_from_c(v: c_int) -> Option<TerminalPolicy> {
+    match v {
+        LOVELACER_TERMINAL_ABORT => Some(TerminalPolicy::AbortProcess),
+        LOVELACER_TERMINAL_RETURN_ERROR => Some(TerminalPolicy::ReturnError),
+        LOVELACER_TERMINAL_DEGRADE => Some(TerminalPolicy::Degrade),
+        _ => None,
+    }
+}
+
+fn config_from_c(c: &LovelacerConfig) -> Result<EngineConfig, c_int> {
+    Ok(EngineConfig {
+        strategy: strategy_from_c(c.strategy).ok_or(LOVELACER_ERR)?,
+        restart_budget: c.restart_budget,
+        terminal: terminal_from_c(c.terminal).ok_or(LOVELACER_ERR)?,
+        backoff: Duration::from_millis(u64::from(c.backoff_ms)),
+        in_process: c.in_process != 0,
+    })
+}
+
+fn map_error(err: lovelacer::Error) -> c_int {
+    match err {
+        lovelacer::Error::UnknownUnit(_) => LOVELACER_ERR_UNKNOWN_UNIT,
+        lovelacer::Error::BudgetExhausted { .. } => LOVELACER_ERR_BUDGET,
+        lovelacer::Error::StrategyUnavailable(_) => LOVELACER_ERR_STRATEGY,
+        lovelacer::Error::Config(_) => LOVELACER_ERR_CONFIG,
+        _ => LOVELACER_ERR,
+    }
+}
+
+/// Fill `out` with default configuration.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_config_default(out: *mut LovelacerConfig) {
+    if out.is_null() {
+        return;
+    }
+    // SAFETY: caller provided a valid LovelacerConfig pointer.
+    unsafe {
+        ptr::write(out, LovelacerConfig::default());
+    }
+}
+
+/// Register a C unit. Must be called in both the supervisor and (via main
+/// re-entry) the worker process before [`lovelacer_maybe_run_worker`].
+///
+/// Returns `LOVELACER_OK` or `LOVELACER_ERR`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_register_unit(
+    name: *const c_char,
+    entry: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    userdata: *mut c_void,
+) -> c_int {
+    if name.is_null() {
+        return LOVELACER_ERR;
+    }
+    let Some(entry) = entry else {
+        return LOVELACER_ERR;
+    };
+    // SAFETY: name is a caller-provided NUL-terminated C string.
+    let cstr = unsafe { CStr::from_ptr(name) };
+    let Ok(name) = cstr.to_str() else {
+        return LOVELACER_ERR;
+    };
+    if name.is_empty() || name.len() > 256 {
+        return LOVELACER_ERR;
+    }
+    // SAFETY: userdata validity is the caller's contract for all invocations.
+    unsafe {
+        register_c_unit(CUnitRegistration {
+            name: name.to_string(),
+            entry,
+            userdata,
+        });
+    }
+    LOVELACER_OK
+}
+
+/// If this process is a Lovelacer worker, run the unit and exit.
+///
+/// Returns `0` when this process is the supervisor (caller continues).
+/// Does not return when acting as a worker.
+#[unsafe(no_mangle)]
+pub extern "C" fn lovelacer_maybe_run_worker() -> c_int {
+    if try_run_as_worker() {
+        // Unreachable: try_run_as_worker exits.
+        return LOVELACER_OK;
+    }
+    LOVELACER_OK
+}
+
+struct EngineHandle {
+    engine: Engine,
+}
+
+/// Create an engine from a C config struct. Returns null on error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_engine_new(config: *const LovelacerConfig) -> *mut c_void {
+    let cfg = if config.is_null() {
+        EngineConfig::default()
+    } else {
+        // SAFETY: non-null pointer to a LovelacerConfig.
+        let c = unsafe { &*config };
+        match config_from_c(c) {
+            Ok(cfg) => cfg,
+            Err(_) => return ptr::null_mut(),
+        }
+    };
+    match Engine::from_config(cfg) {
+        Ok(engine) => {
+            let handle = Box::new(EngineHandle { engine });
+            Box::into_raw(handle) as *mut c_void
+        }
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Create an engine from a KDL file path. Returns null on error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_engine_from_kdl(path: *const c_char) -> *mut c_void {
+    if path.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: NUL-terminated path string.
+    let cstr = unsafe { CStr::from_ptr(path) };
+    let Ok(path) = cstr.to_str() else {
+        return ptr::null_mut();
+    };
+    match Engine::from_kdl_path(path, false) {
+        Ok(engine) => Box::into_raw(Box::new(EngineHandle { engine })) as *mut c_void,
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Destroy an engine handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_engine_free(engine: *mut c_void) {
+    if engine.is_null() {
+        return;
+    }
+    // SAFETY: engine was produced by lovelacer_engine_new/from_kdl.
+    unsafe {
+        drop(Box::from_raw(engine as *mut EngineHandle));
+    }
+}
+
+/// Run a registered unit. `restarts_out` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_run_unit(
+    engine: *mut c_void,
+    name: *const c_char,
+    restarts_out: *mut u32,
+) -> c_int {
+    if engine.is_null() || name.is_null() {
+        return LOVELACER_ERR;
+    }
+    // SAFETY: `engine` was produced by `lovelacer_engine_new` / `from_kdl`.
+    let handle = unsafe { &*(engine as *mut EngineHandle) };
+    // SAFETY: `name` is a caller-provided NUL-terminated C string.
+    let cstr = unsafe { CStr::from_ptr(name) };
+    let Ok(name) = cstr.to_str() else {
+        return LOVELACER_ERR;
+    };
+
+    match handle.engine.run_unit(name) {
+        Ok(lovelacer::RunOutcome::Success { restarts }) => {
+            if !restarts_out.is_null() {
+                // SAFETY: optional out-parameter provided by caller.
+                unsafe {
+                    *restarts_out = restarts;
+                }
+            }
+            LOVELACER_OK
+        }
+        Ok(lovelacer::RunOutcome::Degraded { restarts, .. }) => {
+            if !restarts_out.is_null() {
+                // SAFETY: optional out-parameter provided by caller.
+                unsafe {
+                    *restarts_out = restarts;
+                }
+            }
+            LOVELACER_DEGRADED
+        }
+        Err(err) => map_error(err),
+    }
+}

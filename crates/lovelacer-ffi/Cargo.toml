@@ -1,0 +1,23 @@
+[package]
+name = "lovelacer-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "C ABI for Lovelacer self-healing"
+readme = false
+
+[dependencies]
+lovelacer = { workspace = true, default-features = false }
+libc.workspace = true
+
+[lib]
+# Emits liblovelacer.{a,dylib,so} for C linkers.
+name = "lovelacer"
+crate-type = ["cdylib", "staticlib"]
+path = "src/lib.rs"
+doctest = false
+
+[lints]
+workspace = true

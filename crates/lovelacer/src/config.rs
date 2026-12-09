@@ -1,0 +1,222 @@
+//! Engine configuration: builder fields and KDL loading.
+
+use crate::error::{Error, Result};
+use kdl::{KdlDocument, KdlNode};
+use std::path::Path;
+use std::time::Duration;
+
+/// Available heal strategies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StrategyKind {
+    /// Kill failed worker subprocess and restart (default).
+    #[default]
+    SubprocessSupervisor,
+    /// Ada-style contracts with recovery handlers (phase 2).
+    ContractsRecovery,
+    /// Checkpoint / rollback (phase 3).
+    CheckpointRollback,
+    /// Binary integrity repair / re-exec (phase 4).
+    BinaryIntegrity,
+}
+
+impl StrategyKind {
+    /// Parse a strategy name from config text.
+    pub fn parse(name: &str) -> Result<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "subprocess_supervisor" | "subprocess" | "supervisor" | "default" => {
+                Ok(Self::SubprocessSupervisor)
+            }
+            "contracts_recovery" | "contracts" => Ok(Self::ContractsRecovery),
+            "checkpoint_rollback" | "checkpoint" | "rollback" => Ok(Self::CheckpointRollback),
+            "binary_integrity" | "integrity" => Ok(Self::BinaryIntegrity),
+            other => Err(Error::Config(format!("unknown strategy '{other}'"))),
+        }
+    }
+
+    /// Canonical KDL / config name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SubprocessSupervisor => "subprocess_supervisor",
+            Self::ContractsRecovery => "contracts_recovery",
+            Self::CheckpointRollback => "checkpoint_rollback",
+            Self::BinaryIntegrity => "binary_integrity",
+        }
+    }
+}
+
+/// What happens when the restart budget is exhausted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TerminalPolicy {
+    /// Abort the entire process (default).
+    #[default]
+    AbortProcess,
+    /// Return an error to the caller (`Result` / C status code).
+    ReturnError,
+    /// Disable the failed unit and continue.
+    Degrade,
+}
+
+impl TerminalPolicy {
+    /// Parse a terminal policy name from config text.
+    pub fn parse(name: &str) -> Result<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "abort" | "abort_process" | "abort-process" => Ok(Self::AbortProcess),
+            "return_error" | "return-error" | "error" => Ok(Self::ReturnError),
+            "degrade" | "degraded" => Ok(Self::Degrade),
+            other => Err(Error::Config(format!("unknown terminal policy '{other}'"))),
+        }
+    }
+
+    /// Canonical name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AbortProcess => "abort_process",
+            Self::ReturnError => "return_error",
+            Self::Degrade => "degrade",
+        }
+    }
+}
+
+/// Full engine configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineConfig {
+    /// Heal strategy to use.
+    pub strategy: StrategyKind,
+    /// Maximum restart attempts per unit run.
+    pub restart_budget: u32,
+    /// Terminal policy after budget exhaustion.
+    pub terminal: TerminalPolicy,
+    /// Backoff between restarts.
+    pub backoff: Duration,
+    /// When strategy is subprocess, run in-process instead (testing).
+    pub in_process: bool,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            strategy: StrategyKind::SubprocessSupervisor,
+            restart_budget: 3,
+            terminal: TerminalPolicy::AbortProcess,
+            backoff: Duration::from_millis(50),
+            in_process: false,
+        }
+    }
+}
+
+/// Load configuration from a KDL file path.
+pub fn load_kdl(path: impl AsRef<Path>) -> Result<EngineConfig> {
+    let text = std::fs::read_to_string(path).map_err(Error::Io)?;
+    load_kdl_str(&text)
+}
+
+/// Load configuration from a KDL document string.
+pub fn load_kdl_str(text: &str) -> Result<EngineConfig> {
+    let doc: KdlDocument = text
+        .parse()
+        .map_err(|err| Error::Config(format!("KDL parse error: {err}")))?;
+    let mut cfg = EngineConfig::default();
+
+    for node in doc.nodes() {
+        match node.name().value() {
+            "lovelacer" => apply_lovelacer_node(node, &mut cfg)?,
+            "strategy" => {
+                if let Some(entry) = node.entries().first() {
+                    if let Some(s) = entry.value().as_string() {
+                        cfg.strategy = StrategyKind::parse(s)?;
+                    }
+                }
+            }
+            "restart_budget" => {
+                cfg.restart_budget = entry_u32(node, "restart_budget")?;
+            }
+            "terminal" => {
+                if let Some(entry) = node.entries().first() {
+                    if let Some(s) = entry.value().as_string() {
+                        cfg.terminal = TerminalPolicy::parse(s)?;
+                    }
+                }
+            }
+            "backoff_ms" => {
+                let ms = entry_u32(node, "backoff_ms")?;
+                cfg.backoff = Duration::from_millis(u64::from(ms));
+            }
+            "in_process" => {
+                cfg.in_process = entry_bool(node, "in_process")?;
+            }
+            other => {
+                return Err(Error::Config(format!("unknown top-level node '{other}'")));
+            }
+        }
+    }
+    Ok(cfg)
+}
+
+fn apply_lovelacer_node(node: &KdlNode, cfg: &mut EngineConfig) -> Result<()> {
+    if let Some(children) = node.children() {
+        for child in children.nodes() {
+            match child.name().value() {
+                "strategy" => {
+                    if let Some(entry) = child.entries().first() {
+                        if let Some(s) = entry.value().as_string() {
+                            cfg.strategy = StrategyKind::parse(s)?;
+                        }
+                    }
+                }
+                "restart_budget" => {
+                    cfg.restart_budget = entry_u32(child, "restart_budget")?;
+                }
+                "terminal" => {
+                    if let Some(entry) = child.entries().first() {
+                        if let Some(s) = entry.value().as_string() {
+                            cfg.terminal = TerminalPolicy::parse(s)?;
+                        }
+                    }
+                }
+                "backoff_ms" => {
+                    let ms = entry_u32(child, "backoff_ms")?;
+                    cfg.backoff = Duration::from_millis(u64::from(ms));
+                }
+                "in_process" => {
+                    cfg.in_process = entry_bool(child, "in_process")?;
+                }
+                other => {
+                    return Err(Error::Config(format!(
+                        "unknown lovelacer child node '{other}'"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn entry_u32(node: &KdlNode, label: &str) -> Result<u32> {
+    let entry = node
+        .entries()
+        .first()
+        .ok_or_else(|| Error::Config(format!("'{label}' requires a value")))?;
+    entry
+        .value()
+        .as_integer()
+        .and_then(|i| u32::try_from(i).ok())
+        .ok_or_else(|| Error::Config(format!("'{label}' must be a non-negative integer")))
+}
+
+fn entry_bool(node: &KdlNode, label: &str) -> Result<bool> {
+    let entry = node
+        .entries()
+        .first()
+        .ok_or_else(|| Error::Config(format!("'{label}' requires a value")))?;
+    if let Some(b) = entry.value().as_bool() {
+        return Ok(b);
+    }
+    if let Some(s) = entry.value().as_string() {
+        return match s.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => Ok(true),
+            "false" | "no" | "0" => Ok(false),
+            _ => Err(Error::Config(format!("'{label}' must be a boolean"))),
+        };
+    }
+    Err(Error::Config(format!("'{label}' must be a boolean")))
+}
