@@ -19,9 +19,12 @@ use crate::integrity::{
     IntegrityDigest, IntegrityPolicy, clear_integrity_policy, clear_restore_flag, digest_file,
     last_restore_occurred, set_integrity_policy,
 };
-use crate::paths::{distinct_file_pair, ensure_under_roots, require_existing_file};
+use crate::paths::{
+    default_self_heal_path_roots, distinct_file_pair, ensure_under_roots, require_confining_root,
+    require_confining_roots, require_existing_file,
+};
 use crate::unit::register_unit;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Internal unit: on-disk process / library image integrity.
@@ -35,6 +38,20 @@ pub const ENV_KNOWN_GOOD: &str = "LOVELACER_KNOWN_GOOD";
 
 /// Environment: set to `1`/`true` to re-exec after a successful image restore.
 pub const ENV_SELF_HEAL_REEXEC: &str = "LOVELACER_SELF_HEAL_REEXEC";
+
+/// Environment: absolute confining path root for env-driven self-heal (repeat via `:` / `;`).
+///
+/// Trusted-host channel (same trust class as [`ENV_KNOWN_GOOD`]). Filesystem
+/// roots such as `/` are rejected; use [`ENV_ALLOW_UNRESTRICTED_PATHS`] for
+/// unrestricted mode.
+pub const ENV_ALLOWED_PATH_ROOT: &str = "LOVELACER_ALLOWED_PATH_ROOT";
+
+/// Environment: set to `1`/`true` to keep unrestricted roots for env-driven self-heal.
+///
+/// Trusted-host opt-in only — an attacker who can set process environment can
+/// already redirect [`ENV_KNOWN_GOOD`]. Prefer [`ENV_ALLOWED_PATH_ROOT`] or the
+/// exe-parent default when the environment may be influenced.
+pub const ENV_ALLOW_UNRESTRICTED_PATHS: &str = "LOVELACER_ALLOW_UNRESTRICTED_PATHS";
 
 /// Whether the last self-heal restore rewrote the image.
 pub fn image_was_restored() -> bool {
@@ -66,6 +83,17 @@ pub struct SelfHealConfig {
 
 impl SelfHealConfig {
     /// Build from environment (`LOVELACER_KNOWN_GOOD`, optional reexec flag).
+    ///
+    /// Path roots default to the current executable's parent directory so an
+    /// attacker-controlled `LOVELACER_KNOWN_GOOD` cannot restore+reexec from
+    /// an arbitrary location. Set [`ENV_ALLOWED_PATH_ROOT`] for additional /
+    /// alternate absolute roots, or [`ENV_ALLOW_UNRESTRICTED_PATHS`] for the
+    /// trusted-host unrestricted mode (same as an explicit empty-root config).
+    ///
+    /// Re-exec defaults to enabled under confined roots when the known-good is
+    /// a sibling of the current executable. Under unrestricted env mode, or
+    /// when the known-good is not an exe sibling, re-exec requires an explicit
+    /// [`ENV_SELF_HEAL_REEXEC`] opt-in.
     pub fn from_env() -> Result<Self> {
         let known = std::env::var(ENV_KNOWN_GOOD).map_err(|_| {
             Error::InvalidArgument(format!(
@@ -75,19 +103,24 @@ impl SelfHealConfig {
         if known.is_empty() {
             return Err(Error::InvalidArgument(format!("{ENV_KNOWN_GOOD} is empty")));
         }
+        let known_good_path = PathBuf::from(known);
+        let allowed_path_roots = roots_from_env()?;
+        let unrestricted = allowed_path_roots.is_empty();
+        let sibling = known_good_is_exe_sibling(&known_good_path)?;
         let reexec = match std::env::var(ENV_SELF_HEAL_REEXEC) {
             Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
-            Err(_) => true,
+            // Confined + exe-sibling: reexec on. Otherwise require explicit env.
+            Err(_) => !unrestricted && sibling,
         };
         Ok(Self {
-            known_good_path: PathBuf::from(known),
+            known_good_path,
             artifact_path: None,
             expected_digest: None,
             config_path: None,
             expected_config_digest: None,
             reexec_after_image_restore: reexec,
             restart_budget: 3,
-            allowed_path_roots: Vec::new(),
+            allowed_path_roots,
         })
     }
 
@@ -138,6 +171,7 @@ fn integrity_engine(budget: u32) -> Result<Engine> {
         hang_timeout: Duration::ZERO,
         kill_grace: Duration::from_millis(50),
         allowed_path_roots: Vec::new(),
+        allow_unrestricted_paths: true,
         self_heal_known_good: None,
         self_heal_artifact: None,
         self_heal_config: None,
@@ -159,6 +193,7 @@ fn seal_image_digest(cfg: &SelfHealConfig) -> Result<IntegrityDigest> {
 /// (non-Unix).
 pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
     clear_restore_flag();
+    require_confining_roots(&cfg.allowed_path_roots)?;
 
     ensure_under_roots(&cfg.known_good_path, &cfg.allowed_path_roots)?;
     let known_good = require_existing_file(&cfg.known_good_path).map_err(|err| match err {
@@ -265,9 +300,51 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
     Ok(report)
 }
 
+/// True when `known_good` shares a confining parent directory with the current exe.
+fn known_good_is_exe_sibling(known_good: &Path) -> Result<bool> {
+    let Some(known_parent) = crate::paths::confining_parent_of(known_good)? else {
+        return Ok(false);
+    };
+    let exe = std::env::current_exe().map_err(Error::Io)?;
+    let Some(exe_parent) = crate::paths::confining_parent_of(&exe)? else {
+        return Ok(false);
+    };
+    Ok(known_parent == exe_parent)
+}
+
+fn roots_from_env() -> Result<Vec<PathBuf>> {
+    let mut roots = Vec::new();
+    if let Ok(raw) = std::env::var(ENV_ALLOWED_PATH_ROOT) {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for part in raw.split(sep) {
+            if part.is_empty() {
+                continue;
+            }
+            let root = PathBuf::from(part);
+            // Confining check blocks `/` / drive-root widen-to-unrestricted.
+            require_confining_root(&root)?;
+            roots.push(root);
+        }
+    }
+    if !roots.is_empty() {
+        return Ok(roots);
+    }
+    let unrestricted = match std::env::var(ENV_ALLOW_UNRESTRICTED_PATHS) {
+        Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+        Err(_) => false,
+    };
+    if unrestricted {
+        // Trusted-host opt-in (documented); default remains exe-parent confine.
+        return Ok(Vec::new());
+    }
+    default_self_heal_path_roots()
+}
+
 fn reexec_current_process() -> Result<()> {
     let exe = std::env::current_exe().map_err(Error::Io)?;
-    refresh_executable_signature(&exe)?;
+    // Platform gate only: some hosts refuse to exec a rewritten image without
+    // a local signature refresh. No-op on Linux/Windows/BSD.
+    refresh_executable_signature_if_required(&exe)?;
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
 
     #[cfg(unix)]
@@ -291,20 +368,39 @@ fn reexec_current_process() -> Result<()> {
     }
 }
 
-/// Best-effort signature refresh after on-disk restore (required on macOS).
-fn refresh_executable_signature(path: &std::path::Path) -> Result<()> {
+/// Host-specific post-restore step required before re-exec on some platforms.
+///
+/// Currently only Apple platforms need a local `codesign` refresh after the
+/// on-disk image is rewritten; every other target is a no-op.
+fn refresh_executable_signature_if_required(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
+        // `--` so a path whose final component starts with `-` cannot be
+        // parsed as codesign flags (argv injection).
         let status = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--preserve-metadata=identifier,entitlements,flags,runtime",
+                "--",
+            ])
             .arg(path)
             .status()
             .map_err(Error::Io)?;
         if !status.success() {
-            return Err(Error::Io(std::io::Error::other(format!(
-                "codesign --force -s - failed for {}",
-                path.display()
-            ))));
+            // Unsigned / non-Mach-O fixtures: plain ad-hoc is enough to exec.
+            let retry = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-", "--"])
+                .arg(path)
+                .status()
+                .map_err(Error::Io)?;
+            if !retry.success() {
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "codesign refresh failed for {}",
+                    path.display()
+                ))));
+            }
         }
     }
     #[cfg(not(target_os = "macos"))]

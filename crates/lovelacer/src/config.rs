@@ -103,9 +103,15 @@ pub struct EngineConfig {
     /// After a hang, wait this long after SIGTERM before SIGKILL (Unix).
     pub kill_grace: Duration,
     /// When non-empty, integrity / worker / self-heal paths must stay under
-    /// one of these roots (after canonicalize). Empty preserves unrestricted
-    /// trusted-host path selection.
+    /// one of these roots (after canonicalize). Empty is unrestricted only
+    /// when [`Self::allow_unrestricted_paths`] is true (Rust builder / C empty
+    /// list / env opt-in); otherwise [`normalize_path_policy`] always fills
+    /// exe-parent defaults so confinement is never silently skipped.
     pub allowed_path_roots: Vec<PathBuf>,
+    /// Trusted-host opt-in: empty [`Self::allowed_path_roots`] stays unrestricted.
+    /// Not selectable from KDL. The Rust builder sets this when roots are left
+    /// empty; C empty root lists set it; env uses [`crate::ENV_ALLOW_UNRESTRICTED_PATHS`].
+    pub allow_unrestricted_paths: bool,
     /// When set, [`crate::Engine::from_config`] runs self-heal against this
     /// known-good image before returning.
     pub self_heal_known_good: Option<PathBuf>,
@@ -132,6 +138,7 @@ impl Default for EngineConfig {
             hang_timeout: Duration::ZERO,
             kill_grace: Duration::from_millis(200),
             allowed_path_roots: Vec::new(),
+            allow_unrestricted_paths: false,
             self_heal_known_good: None,
             self_heal_artifact: None,
             self_heal_config: None,
@@ -163,7 +170,48 @@ pub fn load_kdl_str(text: &str) -> Result<EngineConfig> {
             })?,
         }
     }
+    finalize_kdl_path_policy(&mut cfg)?;
     Ok(cfg)
+}
+
+/// File-sourced KDL is an untrusted channel relative to the Rust builder API.
+///
+/// When `self_heal` or `worker_exe` is set and no roots were given, confine to
+/// the current executable's parent. Unrestricted mode and `in_process #true`
+/// are **not** selectable from KDL (in-band bypass); use the Rust builder, C
+/// API, or [`crate::ENV_ALLOW_UNRESTRICTED_PATHS`] out of band.
+fn finalize_kdl_path_policy(cfg: &mut EngineConfig) -> Result<()> {
+    // KDL must not self-authorize unrestricted roots or isolation bypass.
+    cfg.allow_unrestricted_paths = false;
+    if cfg.in_process {
+        return Err(Error::Config(
+            "in_process #true is not permitted in KDL (in-band isolation bypass); \
+             use the Rust builder or C LovelacerConfig.in_process out of band"
+                .into(),
+        ));
+    }
+    normalize_path_policy(cfg)
+}
+
+/// Apply path-allowlist policy shared by KDL load and [`crate::Engine::from_config`].
+///
+/// * Non-empty roots must be absolute and confining (not `/` / drive root).
+/// * Empty roots + `allow_unrestricted_paths` ⇒ leave unrestricted.
+/// * Empty roots + confined ⇒ default to exe-parent roots (so
+///   `allow_unrestricted_paths = false` never silently skips path checks).
+pub fn normalize_path_policy(cfg: &mut EngineConfig) -> Result<()> {
+    if !cfg.allowed_path_roots.is_empty() {
+        crate::paths::require_confining_roots(&cfg.allowed_path_roots)
+            .map_err(|err| Error::Config(format!("allowed_path_root: {err}")))?;
+        // Explicit roots always mean confined mode.
+        cfg.allow_unrestricted_paths = false;
+        return Ok(());
+    }
+    if cfg.allow_unrestricted_paths {
+        return Ok(());
+    }
+    cfg.allowed_path_roots = crate::paths::default_self_heal_path_roots()?;
+    Ok(())
 }
 
 fn apply_lovelacer_node(node: &KdlNode, cfg: &mut EngineConfig) -> Result<()> {
@@ -210,7 +258,15 @@ fn apply_config_field(args: ConfigFieldArgs<'_>) -> Result<()> {
             cfg.backoff = Duration::from_millis(u64::from(ms));
         }
         "in_process" => {
-            cfg.in_process = entry_bool(node, "in_process")?;
+            let yes = entry_bool(node, "in_process")?;
+            if yes {
+                return Err(Error::Config(
+                    "in_process #true is not permitted in KDL (in-band isolation bypass); \
+                     use the Rust builder or C LovelacerConfig.in_process out of band"
+                        .into(),
+                ));
+            }
+            cfg.in_process = false;
         }
         "restart_window_ms" => {
             let ms = entry_u32(node, "restart_window_ms")?;
@@ -237,9 +293,19 @@ fn apply_config_field(args: ConfigFieldArgs<'_>) -> Result<()> {
         "allowed_path_root" => {
             if let Some(entry) = node.entries().first() {
                 if let Some(s) = entry.value().as_string() {
-                    cfg.allowed_path_roots.push(PathBuf::from(s));
+                    let root = PathBuf::from(s);
+                    crate::paths::require_confining_root(&root)
+                        .map_err(|err| Error::Config(format!("allowed_path_root: {err}")))?;
+                    cfg.allowed_path_roots.push(root);
                 }
             }
+        }
+        "allow_unrestricted_paths" => {
+            return Err(Error::Config(
+                "allow_unrestricted_paths is not permitted in KDL (in-band bypass); \
+                 set allowed_path_root explicitly, or use the Rust/C/env unrestricted opt-in"
+                    .into(),
+            ));
         }
         "self_heal" => apply_self_heal_node(node, cfg)?,
         other => {

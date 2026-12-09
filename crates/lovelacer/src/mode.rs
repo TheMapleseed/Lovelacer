@@ -74,14 +74,23 @@ pub fn current_mode() -> SystemMode {
     *lock_mode()
 }
 
-/// Confirmation token required by the C ABI for [`reset_mode`] exports.
+/// Confirmation token required for [`reset_mode`] (`'LMRS'`).
+///
+/// Not a secret: it is an intentional explicitness gate so Nominal resets are
+/// not accidental one-liners. Production recoveries should prefer
+/// [`request_mode`] with `allow_upgrade`.
 pub const MODE_RESET_CONFIRM: i32 = 0x4c_4d_52_53; // 'LMRS'
 
-/// Reset to Nominal (tests / controlled recovery).
+/// Reset to Nominal when `confirm == `[`MODE_RESET_CONFIRM`].
 ///
 /// Records an audited fault-history entry. Prefer [`request_mode`] with
 /// `allow_upgrade` for production recoveries.
-pub fn reset_mode() {
+pub fn reset_mode(confirm: i32) -> Result<()> {
+    if confirm != MODE_RESET_CONFIRM {
+        return Err(Error::InvalidArgument(
+            "reset_mode requires MODE_RESET_CONFIRM".into(),
+        ));
+    }
     let prior = *lock_mode();
     *lock_mode() = SystemMode::Nominal;
     let fault = Fault::reported(format!("mode reset to nominal (was {})", prior.as_str()));
@@ -89,6 +98,7 @@ pub fn reset_mode() {
         unit: "lovelacer.mode",
         fault: &fault,
     });
+    Ok(())
 }
 
 /// Request a mode transition.

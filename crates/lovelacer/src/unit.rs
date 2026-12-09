@@ -1,10 +1,27 @@
 //! Named heal units and cross-process worker entry.
 
+#[cfg(windows)]
+use crate::WORKER_AUTH_HANDLE_ENV;
 use crate::error::{Error, Result};
-use crate::{WORKER_AUTH_FD_ENV, WORKER_AUTH_MAGIC, WORKER_ENV, WORKER_IPC_FD_ENV};
+use crate::{
+    WORKER_AUTH_MAGIC, WORKER_AUTH_PID_LEN, WORKER_AUTH_RECORD_LEN, WORKER_AUTH_TOKEN_LEN,
+    WORKER_ENV,
+};
+#[cfg(unix)]
+use crate::{WORKER_AUTH_FD_ENV, WORKER_IPC_FD_ENV};
+#[cfg(windows)]
+use crate::WORKER_IPC_FD_ENV;
+#[cfg(all(not(unix), not(windows)))]
+use crate::WORKER_IPC_FD_ENV;
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io;
+#[cfg(unix)]
+use std::io::Write;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Bound on blocking worker-auth reads (Power of 10 Rule 2 / hang DoS).
+const AUTH_READ_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Stable identifier for a protected unit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -224,16 +241,17 @@ pub fn try_run_as_worker() -> bool {
     if name.is_empty() {
         return false;
     }
-    // Missing AUTH_FD + WORKER is treated as a host env spoof: do not exit the
-    // supervisor. AUTH_FD present but invalid means a broken/forged worker.
+    // Soft fail (ignore WORKER): absent/unusable channel, read timeout, or
+    // supervisor-pid mismatch (env spoof / hang DoS). Hard fail (exit 127):
+    // we are the intended child (ppid matches) but the record is corrupt.
     match verify_worker_auth() {
         Ok(()) => {}
-        Err(err) if worker_auth_fd_absent() => {
-            eprintln!("lovelacer: ignoring {WORKER_ENV} without supervisor auth FD ({err})");
+        Err(AuthVerifyError::Soft(msg)) => {
+            eprintln!("lovelacer: ignoring {WORKER_ENV} ({msg})");
             return false;
         }
-        Err(err) => {
-            eprintln!("lovelacer worker auth failed: {err}");
+        Err(AuthVerifyError::Hard(msg)) => {
+            eprintln!("lovelacer worker auth failed: {msg}");
             worker_process_exit(127);
         }
     }
@@ -262,72 +280,626 @@ fn worker_process_exit(code: i32) -> ! {
     std::process::exit(code);
 }
 
-fn worker_auth_fd_absent() -> bool {
-    std::env::var_os(WORKER_AUTH_FD_ENV).is_none()
+/// Worker-auth failure class: soft continues the host; hard exits the child.
+enum AuthVerifyError {
+    Soft(String),
+    Hard(String),
 }
 
-fn verify_worker_auth() -> Result<()> {
+impl AuthVerifyError {
+    fn soft(msg: impl Into<String>) -> Self {
+        Self::Soft(msg.into())
+    }
+
+    fn hard(msg: impl Into<String>) -> Self {
+        Self::Hard(msg.into())
+    }
+}
+
+type AuthResult = std::result::Result<(), AuthVerifyError>;
+
+fn map_auth_io(err: Error) -> AuthVerifyError {
+    match err {
+        Error::Io(io_err) if io_err.kind() == io::ErrorKind::TimedOut => {
+            AuthVerifyError::soft("worker auth read timed out")
+        }
+        Error::InvalidArgument(msg) => AuthVerifyError::soft(msg),
+        other => AuthVerifyError::soft(other.to_string()),
+    }
+}
+
+fn worker_auth_absent() -> bool {
     #[cfg(unix)]
     {
-        use std::io::Read;
-        use std::os::fd::{FromRawFd, IntoRawFd};
+        std::env::var_os(WORKER_AUTH_FD_ENV).is_none()
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os(WORKER_AUTH_HANDLE_ENV).is_none()
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        true
+    }
+}
 
-        let fd_str = std::env::var(WORKER_AUTH_FD_ENV).map_err(|_| {
-            Error::InvalidArgument(format!(
-                "worker requires {WORKER_AUTH_FD_ENV} from the supervisor"
-            ))
-        })?;
-        let fd = fd_str
-            .parse::<i32>()
-            .map_err(|_| Error::InvalidArgument(format!("invalid {WORKER_AUTH_FD_ENV}")))?;
+/// True when `st_mode` is a supervisor auth/IPC channel (pipe2 FIFO or
+/// macOS `socketpair(SOCK_CLOEXEC)` stream socket).
+#[cfg(unix)]
+fn unix_is_supervisor_channel(mode: libc::mode_t) -> bool {
+    let kind = mode & libc::S_IFMT;
+    kind == libc::S_IFIFO || kind == libc::S_IFSOCK
+}
+
+/// True when the auth env names a live supervisor pipe/socket (not junk spoof).
+fn worker_auth_channel_usable() -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(fd_str) = std::env::var(WORKER_AUTH_FD_ENV) else {
+            return false;
+        };
+        let Ok(fd) = fd_str.parse::<i32>() else {
+            return false;
+        };
         if fd < 0 {
-            return Err(Error::InvalidArgument(format!(
-                "invalid {WORKER_AUTH_FD_ENV}"
-            )));
+            return false;
         }
         // SAFETY: zeroed libc::stat for fstat output.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: fstat on inherited AUTH_FD from the supervisor.
+        // SAFETY: fstat on the candidate AUTH_FD number from the environment.
         let rc = unsafe { libc::fstat(fd, &mut st) };
-        if rc != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFIFO {
-            return Err(Error::InvalidArgument(
-                "worker auth FD must be a pipe from the supervisor".into(),
+        rc == 0 && unix_is_supervisor_channel(st.st_mode)
+    }
+    #[cfg(windows)]
+    {
+        let Ok(spec) = std::env::var(WORKER_AUTH_HANDLE_ENV) else {
+            return false;
+        };
+        // Named-pipe path from the supervisor (preferred) or legacy HANDLE.
+        windows_auth_spec_looks_usable(&spec)
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        false
+    }
+}
+
+fn verify_worker_auth() -> AuthResult {
+    if worker_auth_absent() {
+        return Err(AuthVerifyError::soft(
+            "worker requires auth channel without supervisor auth",
+        ));
+    }
+    if !worker_auth_channel_usable() {
+        return Err(AuthVerifyError::soft(
+            "worker auth channel must be a pipe from the supervisor",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        verify_worker_auth_fd()
+    }
+    #[cfg(windows)]
+    {
+        verify_worker_auth_handle()
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        Err(AuthVerifyError::soft(
+            "worker auth is not supported on this host",
+        ))
+    }
+}
+
+fn parse_and_check_auth_record(record: &[u8; WORKER_AUTH_RECORD_LEN]) -> AuthResult {
+    // Bind to parent first so forged records aimed at the wrong process soft-fail
+    // (ignore WORKER) instead of exit(127) DoS.
+    let pid_off = WORKER_AUTH_MAGIC.len();
+    let pid_end = pid_off.saturating_add(WORKER_AUTH_PID_LEN);
+    let Some(pid_bytes) = record.get(pid_off..pid_end) else {
+        return Err(AuthVerifyError::soft("auth record shorter than pid"));
+    };
+    let mut pid_arr = [0u8; 4];
+    pid_arr.copy_from_slice(pid_bytes);
+    let supervisor_pid = u32::from_le_bytes(pid_arr);
+    let Some(parent_pid) = current_parent_pid_u32() else {
+        return Err(AuthVerifyError::soft("worker auth supervisor pid mismatch"));
+    };
+    if parent_pid != supervisor_pid {
+        return Err(AuthVerifyError::soft("worker auth supervisor pid mismatch"));
+    }
+    let Some(magic) = record.get(..WORKER_AUTH_MAGIC.len()) else {
+        return Err(AuthVerifyError::hard("auth record shorter than magic"));
+    };
+    if magic != WORKER_AUTH_MAGIC {
+        return Err(AuthVerifyError::hard("worker auth magic mismatch"));
+    }
+    let tok_off = pid_end;
+    let tok_end = tok_off.saturating_add(WORKER_AUTH_TOKEN_LEN);
+    let Some(token) = record.get(tok_off..tok_end) else {
+        return Err(AuthVerifyError::hard("auth record shorter than token"));
+    };
+    if token.iter().all(|b| *b == 0) {
+        return Err(AuthVerifyError::hard("worker auth token must be non-zero"));
+    }
+    Ok(())
+}
+
+fn current_parent_pid_u32() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        // SAFETY: getppid has no preconditions.
+        Some(unsafe { libc::getppid() as u32 })
+    }
+    #[cfg(windows)]
+    {
+        windows_parent_pid()
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn windows_parent_pid() -> Option<u32> {
+    use std::mem::size_of;
+    use std::os::windows::io::RawHandle;
+
+    #[repr(C)]
+    struct ProcessBasicInformation {
+        exit_status: usize,
+        peb_base_address: *mut core::ffi::c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+
+    // SAFETY: ntdll / kernel32 process-info APIs.
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> RawHandle;
+        fn NtQueryInformationProcess(
+            process: RawHandle,
+            info_class: u32,
+            info: *mut core::ffi::c_void,
+            info_len: u32,
+            return_len: *mut u32,
+        ) -> i32;
+    }
+    const PROCESS_BASIC_INFORMATION: u32 = 0;
+    let mut info = ProcessBasicInformation {
+        exit_status: 0,
+        peb_base_address: std::ptr::null_mut(),
+        affinity_mask: 0,
+        base_priority: 0,
+        unique_process_id: 0,
+        inherited_from_unique_process_id: 0,
+    };
+    let mut ret_len = 0u32;
+    // SAFETY: NtQueryInformationProcess into a ProcessBasicInformation buffer.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            GetCurrentProcess(),
+            PROCESS_BASIC_INFORMATION,
+            (&raw mut info).cast(),
+            size_of::<ProcessBasicInformation>() as u32,
+            &mut ret_len,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    u32::try_from(info.inherited_from_unique_process_id).ok()
+}
+
+#[cfg(unix)]
+fn verify_worker_auth_fd() -> AuthResult {
+    use std::os::fd::FromRawFd;
+
+    let fd_str = std::env::var(WORKER_AUTH_FD_ENV).map_err(|_| {
+        AuthVerifyError::soft(format!(
+            "worker requires {WORKER_AUTH_FD_ENV} without supervisor auth"
+        ))
+    })?;
+    let fd = fd_str
+        .parse::<i32>()
+        .map_err(|_| AuthVerifyError::soft(format!("invalid {WORKER_AUTH_FD_ENV}")))?;
+    if fd < 0 {
+        return Err(AuthVerifyError::soft(format!(
+            "invalid {WORKER_AUTH_FD_ENV}"
+        )));
+    }
+    // SAFETY: zeroed libc::stat for fstat output.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fstat on inherited AUTH_FD from the supervisor.
+    let rc = unsafe { libc::fstat(fd, &mut st) };
+    if rc != 0 || !unix_is_supervisor_channel(st.st_mode) {
+        return Err(AuthVerifyError::soft(
+            "worker auth FD must be a pipe/socket from the supervisor",
+        ));
+    }
+    let mut record = [0u8; WORKER_AUTH_RECORD_LEN];
+    read_exact_timed_unix(fd, &mut record).map_err(map_auth_io)?;
+    // Validate pid/magic/token before EOF so spoof soft-fails on pid first.
+    parse_and_check_auth_record(&record)?;
+    let mut extra = [0u8; 1];
+    match read_eof_byte_timed_unix(fd, &mut extra).map_err(map_auth_io)? {
+        0 => {}
+        _ => {
+            return Err(AuthVerifyError::hard(
+                "worker auth FD has trailing data",
             ));
         }
-        // SAFETY: FD was inherited from the supervisor spawn of this worker.
-        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-        let mut hdr = [0u8; 4];
-        file.read_exact(&mut hdr).map_err(Error::Io)?;
-        if &hdr != WORKER_AUTH_MAGIC {
-            let _ = file.into_raw_fd();
-            return Err(Error::InvalidArgument("worker auth magic mismatch".into()));
+    }
+    // SAFETY: retain FD until process exit (avoid double-close with inheritance).
+    let _kept = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_exact_timed_unix(fd: i32, buf: &mut [u8]) -> Result<()> {
+    set_nonblock_unix(fd)?;
+    let deadline = Instant::now() + AUTH_READ_TIMEOUT;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let Some(dest) = buf.get_mut(filled..) else {
+            break;
+        };
+        // SAFETY: read into the remaining slice of `buf` on a live FD.
+        let n = unsafe { libc::read(fd, dest.as_mut_ptr().cast(), dest.len()) };
+        if n > 0 {
+            filled = filled.saturating_add(n as usize);
+            continue;
         }
-        let mut token = [0u8; 32];
-        file.read_exact(&mut token).map_err(Error::Io)?;
-        // Auth record must be exactly magic+token then EOF (parent closed writer).
-        let mut extra = [0u8; 1];
-        match file.read(&mut extra).map_err(Error::Io)? {
-            0 => {}
-            _ => {
+        if n == 0 {
+            return Err(Error::InvalidArgument(
+                "worker auth pipe closed early".into(),
+            ));
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock
+            || err.raw_os_error() == Some(libc::EAGAIN)
+            || err.raw_os_error() == Some(libc::EINTR)
+        {
+            wait_readable_unix(fd, deadline)?;
+            continue;
+        }
+        return Err(Error::Io(err));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_eof_byte_timed_unix(fd: i32, buf: &mut [u8; 1]) -> Result<usize> {
+    set_nonblock_unix(fd)?;
+    let deadline = Instant::now() + AUTH_READ_TIMEOUT;
+    loop {
+        // SAFETY: read one byte from a live FD.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), 1) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock
+            || err.raw_os_error() == Some(libc::EAGAIN)
+            || err.raw_os_error() == Some(libc::EINTR)
+        {
+            wait_readable_unix(fd, deadline)?;
+            continue;
+        }
+        return Err(Error::Io(err));
+    }
+}
+
+#[cfg(unix)]
+fn set_nonblock_unix(fd: i32) -> Result<()> {
+    // SAFETY: fcntl F_GETFL on the auth FD.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(Error::Io(io::Error::last_os_error()));
+    }
+    // SAFETY: fcntl F_SETFL with O_NONBLOCK.
+    let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if rc != 0 {
+        return Err(Error::Io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn wait_readable_unix(fd: i32, deadline: Instant) -> Result<()> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(Error::InvalidArgument(
+            "worker auth read timed out".into(),
+        ));
+    }
+    let remain = deadline.saturating_duration_since(now);
+    let ms = i32::try_from(remain.as_millis().min(i32::MAX as u128)).unwrap_or(i32::MAX);
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll on one FD until readable or timeout.
+    let pr = unsafe { libc::poll(&mut pfd, 1, ms) };
+    if pr == 0 {
+        return Err(Error::InvalidArgument(
+            "worker auth read timed out".into(),
+        ));
+    }
+    if pr < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            return Ok(());
+        }
+        return Err(Error::Io(err));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_auth_spec_looks_usable(spec: &str) -> bool {
+    if windows_auth_is_named_pipe_path(spec) {
+        return spec.len() >= 12 && spec.len() <= 256;
+    }
+    let Ok(handle_val) = spec.parse::<usize>() else {
+        return false;
+    };
+    handle_val != 0 && handle_val != usize::MAX
+}
+
+#[cfg(windows)]
+fn windows_auth_is_named_pipe_path(spec: &str) -> bool {
+    let bytes = spec.as_bytes();
+    // `\\.\pipe\` or `//./pipe/` (forward-slash variant).
+    bytes.starts_with(br"\\.\pipe\") || bytes.starts_with(br"//./pipe/")
+}
+
+#[cfg(windows)]
+fn verify_worker_auth_handle() -> AuthResult {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+
+    // SAFETY: kernel32 open / type probe for auth channel.
+    unsafe extern "system" {
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *mut core::ffi::c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: RawHandle,
+        ) -> RawHandle;
+        fn GetFileType(h_file: RawHandle) -> u32;
+    }
+    const FILE_TYPE_PIPE: u32 = 0x0003;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    let spec = std::env::var(WORKER_AUTH_HANDLE_ENV).map_err(|_| {
+        AuthVerifyError::soft(format!(
+            "worker requires {WORKER_AUTH_HANDLE_ENV} without supervisor auth"
+        ))
+    })?;
+
+    let owned: OwnedHandle;
+    if windows_auth_is_named_pipe_path(&spec) {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = std::ffi::OsStr::new(&spec)
+            .encode_wide()
+            .chain(core::iter::once(0))
+            .collect();
+        // SAFETY: open the supervisor named pipe by path (no inherit).
+        let raw = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if raw.is_null() || raw as isize == INVALID_HANDLE_VALUE {
+            return Err(AuthVerifyError::soft(
+                "worker auth named pipe open failed",
+            ));
+        }
+        // SAFETY: CreateFileW returned a HANDLE we own.
+        owned = unsafe { OwnedHandle::from_raw_handle(raw) };
+    } else {
+        let handle_val = spec.parse::<usize>().map_err(|_| {
+            AuthVerifyError::soft(format!("invalid {WORKER_AUTH_HANDLE_ENV}"))
+        })?;
+        if handle_val == 0 || handle_val == usize::MAX {
+            return Err(AuthVerifyError::soft(format!(
+                "invalid {WORKER_AUTH_HANDLE_ENV}"
+            )));
+        }
+        // Legacy inheritable HANDLE path (supervisor no longer emits this).
+        // SAFETY: wrap the inherited HANDLE value without taking ownership twice.
+        owned = unsafe { OwnedHandle::from_raw_handle(handle_val as RawHandle) };
+    }
+
+    let raw = owned.as_raw_handle();
+    // SAFETY: GetFileType on the auth channel HANDLE.
+    let file_type = unsafe { GetFileType(raw) };
+    if file_type != FILE_TYPE_PIPE {
+        return Err(AuthVerifyError::soft(
+            "worker auth channel must be a pipe from the supervisor",
+        ));
+    }
+    let mut record = [0u8; WORKER_AUTH_RECORD_LEN];
+    read_exact_timed_windows(raw, &mut record).map_err(map_auth_io)?;
+    parse_and_check_auth_record(&record)?;
+    let mut extra = [0u8; 1];
+    match read_eof_timed_windows(raw, &mut extra).map_err(map_auth_io)? {
+        0 => {}
+        _ => {
+            return Err(AuthVerifyError::hard(
+                "worker auth handle has trailing data",
+            ));
+        }
+    }
+    // Keep the HANDLE open for the worker lifetime when legacy-inherited;
+    // named-pipe OwnedHandle drops normally after verification.
+    if !windows_auth_is_named_pipe_path(&spec) {
+        let _kept = std::mem::ManuallyDrop::new(owned);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_exact_timed_windows(handle: std::os::windows::io::RawHandle, buf: &mut [u8]) -> Result<()> {
+    use std::os::windows::io::RawHandle;
+    // SAFETY: kernel32 PeekNamedPipe / ReadFile for timed pipe reads.
+    unsafe extern "system" {
+        fn PeekNamedPipe(
+            h_named_pipe: RawHandle,
+            lp_buffer: *mut core::ffi::c_void,
+            n_buffer_size: u32,
+            lp_bytes_read: *mut u32,
+            lp_total_bytes_avail: *mut u32,
+            lp_bytes_left_this_message: *mut u32,
+        ) -> i32;
+        fn ReadFile(
+            h_file: RawHandle,
+            lp_buffer: *mut core::ffi::c_void,
+            n_number_of_bytes_to_read: u32,
+            lp_number_of_bytes_read: *mut u32,
+            lp_overlapped: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+    let deadline = Instant::now() + AUTH_READ_TIMEOUT;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let mut avail = 0u32;
+        // SAFETY: PeekNamedPipe on the inherited auth HANDLE.
+        let peek_ok = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if peek_ok == 0 {
+            return Err(Error::Io(io::Error::last_os_error()));
+        }
+        if avail == 0 {
+            if Instant::now() >= deadline {
                 return Err(Error::InvalidArgument(
-                    "worker auth FD has trailing data".into(),
+                    "worker auth read timed out".into(),
                 ));
             }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
         }
-        drop(file);
-        // Token entropy proves a live supervisor-written pipe, not a static file.
-        if token.iter().all(|b| *b == 0) {
+        let Some(dest) = buf.get_mut(filled..) else {
+            break;
+        };
+        let want = (dest.len() as u32).min(avail);
+        let mut got = 0u32;
+        // SAFETY: ReadFile into the remaining auth buffer.
+        let read_ok = unsafe {
+            ReadFile(
+                handle,
+                dest.as_mut_ptr().cast(),
+                want,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
+        if read_ok == 0 {
+            return Err(Error::Io(io::Error::last_os_error()));
+        }
+        if got == 0 {
             return Err(Error::InvalidArgument(
-                "worker auth token must be non-zero".into(),
+                "worker auth pipe closed early".into(),
             ));
         }
-        Ok(())
+        filled = filled.saturating_add(got as usize);
     }
-    #[cfg(not(unix))]
-    {
-        // Non-Unix hosts keep env-gated workers; process isolation is still
-        // the primary trust boundary.
-        Ok(())
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_eof_timed_windows(
+    handle: std::os::windows::io::RawHandle,
+    buf: &mut [u8; 1],
+) -> Result<usize> {
+    use std::os::windows::io::RawHandle;
+    // SAFETY: kernel32 PeekNamedPipe / ReadFile for EOF probe.
+    unsafe extern "system" {
+        fn PeekNamedPipe(
+            h_named_pipe: RawHandle,
+            lp_buffer: *mut core::ffi::c_void,
+            n_buffer_size: u32,
+            lp_bytes_read: *mut u32,
+            lp_total_bytes_avail: *mut u32,
+            lp_bytes_left_this_message: *mut u32,
+        ) -> i32;
+        fn ReadFile(
+            h_file: RawHandle,
+            lp_buffer: *mut core::ffi::c_void,
+            n_number_of_bytes_to_read: u32,
+            lp_number_of_bytes_read: *mut u32,
+            lp_overlapped: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+    // Writer is closed before spawn; require a full quiet period of empty peeks
+    // (or PeekNamedPipe failure) before treating the stream as EOF — never a
+    // single short no-data pause.
+    let deadline = Instant::now() + AUTH_READ_TIMEOUT;
+    let mut empty_streak_ms = 0u32;
+    const EOF_QUIET_MS: u32 = 40;
+    loop {
+        let mut avail = 0u32;
+        // SAFETY: PeekNamedPipe availability check.
+        let peek_ok = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if peek_ok == 0 {
+            return Ok(0);
+        }
+        if avail == 0 {
+            empty_streak_ms = empty_streak_ms.saturating_add(5);
+            if empty_streak_ms >= EOF_QUIET_MS || Instant::now() >= deadline {
+                return Ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let mut got = 0u32;
+        // SAFETY: ReadFile one byte of trailing data if present.
+        let read_ok = unsafe {
+            ReadFile(
+                handle,
+                buf.as_mut_ptr().cast(),
+                1,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
+        if read_ok == 0 {
+            return Ok(0);
+        }
+        return Ok(got as usize);
     }
 }
 
@@ -345,27 +917,30 @@ fn write_ipc_fault(message: &str) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
+        use std::os::fd::FromRawFd;
         // SAFETY: zeroed libc::stat is a valid uninit pattern for fstat output.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: fstat on an inherited FD number from the supervisor.
         let rc = unsafe { libc::fstat(fd, &mut st) };
-        if rc != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFIFO {
+        if rc != 0 || !unix_is_supervisor_channel(st.st_mode) {
             return Ok(());
         }
+        // SAFETY: FD was provided by the parent supervisor for this worker.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let bytes = message.as_bytes();
+        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        file.write_all(&len.to_le_bytes())?;
+        let write_len = usize::try_from(len).unwrap_or(0).min(bytes.len());
+        file.write_all(&bytes[..write_len])?;
+        file.flush()?;
+        // Keep the FD open until process exit (avoids double-close with inherited FDs).
+        let _kept_open = std::mem::ManuallyDrop::new(file);
+        Ok(())
     }
-    // SAFETY: FD was provided by the parent supervisor for this worker.
-    let mut file = unsafe {
-        use std::os::fd::FromRawFd;
-        std::fs::File::from_raw_fd(fd)
-    };
-    let bytes = message.as_bytes();
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-    file.write_all(&len.to_le_bytes())?;
-    let write_len = usize::try_from(len).unwrap_or(0).min(bytes.len());
-    file.write_all(&bytes[..write_len])?;
-    file.flush()?;
-    // Keep the FD open until process exit (avoids double-close with inherited FDs).
-    // ManuallyDrop replaces mem::forget for the same ownership intent.
-    let _kept_open = std::mem::ManuallyDrop::new(file);
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        eprintln!("lovelacer worker fault: {message}");
+        Ok(())
+    }
 }

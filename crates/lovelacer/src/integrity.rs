@@ -2,8 +2,8 @@
 
 use crate::error::{Error, Result};
 use crate::paths::{
-    create_exclusive_regular, distinct_file_pair, ensure_under_roots, reject_symlink,
-    require_existing_file,
+    create_exclusive_regular, distinct_file_pair, ensure_under_roots, open_existing_regular,
+    reject_symlink, require_existing_file,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -35,19 +35,25 @@ pub struct IntegrityDigest {
 }
 
 impl IntegrityDigest {
-    /// Digest raw bytes.
-    pub fn of_bytes(bytes: &[u8]) -> Self {
+    /// Digest raw bytes (errors when larger than [`MAX_INTEGRITY_BYTES`]).
+    pub fn of_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_INTEGRITY_BYTES {
+            return Err(Error::InvalidArgument(format!(
+                "integrity buffer too large: {} bytes (max {MAX_INTEGRITY_BYTES})",
+                bytes.len()
+            )));
+        }
         let mut hasher = Sha256::new();
         let mut index = 0usize;
-        while index < bytes.len() && index < MAX_INTEGRITY_BYTES {
-            let end = (index + 4096).min(bytes.len()).min(MAX_INTEGRITY_BYTES);
+        while index < bytes.len() {
+            let end = (index + 4096).min(bytes.len());
             hasher.update(&bytes[index..end]);
             index = end;
         }
         let out = hasher.finalize();
         let mut arr = [0u8; 32];
         arr.copy_from_slice(&out);
-        Self { bytes: arr }
+        Ok(Self { bytes: arr })
     }
 
     /// Raw SHA-256 bytes.
@@ -136,16 +142,16 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// SHA-256 a file, rejecting oversized artifacts.
+/// SHA-256 a file, rejecting oversized artifacts and final-component symlinks.
 pub fn digest_file(path: &Path) -> Result<IntegrityDigest> {
-    let meta = fs::metadata(path).map_err(Error::Io)?;
+    let mut file = open_existing_regular(path)?;
+    let meta = file.metadata().map_err(Error::Io)?;
     let len = meta.len();
     if len > MAX_INTEGRITY_BYTES as u64 {
         return Err(Error::InvalidArgument(format!(
             "integrity artifact too large: {len} bytes"
         )));
     }
-    let mut file = fs::File::open(path).map_err(Error::Io)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     let mut total = 0usize;
@@ -249,7 +255,7 @@ pub fn restore_from_known_good() -> Result<()> {
     let bak = random_sidecar_path(&artifact, "bak")?;
     {
         let mut out = create_exclusive_regular(&tmp)?;
-        let mut input = fs::File::open(&good).map_err(Error::Io)?;
+        let mut input = open_existing_regular(&good)?;
         let mut buf = [0u8; 8192];
         loop {
             let n = input.read(&mut buf).map_err(Error::Io)?;

@@ -52,7 +52,7 @@ fn self_heal_restores_corrupted_image() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(seal_bytes(b"LOVELACER-GOOD")),
+        expected_digest: Some(seal_bytes(b"LOVELACER-GOOD").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -80,7 +80,7 @@ fn self_heal_clean_image_no_restore() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
         artifact_path: Some(artifact),
-        expected_digest: Some(seal_bytes(b"CLEAN-IMAGE")),
+        expected_digest: Some(seal_bytes(b"CLEAN-IMAGE").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -110,9 +110,11 @@ fn self_heal_restores_config_sibling() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: image_good,
         artifact_path: Some(image),
-        expected_digest: Some(seal_bytes(b"IMG")),
+        expected_digest: Some(seal_bytes(b"IMG").expect("seal")),
         config_path: Some(cfg.clone()),
-        expected_config_digest: Some(seal_bytes(b"strategy \"subprocess_supervisor\"\n")),
+        expected_config_digest: Some(
+            seal_bytes(b"strategy \"subprocess_supervisor\"\n").expect("seal"),
+        ),
         reexec_after_image_restore: false,
         restart_budget: 2,
         allowed_path_roots: Vec::new(),
@@ -144,9 +146,9 @@ fn self_heal_image_and_config_both_corrupt() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: image_good,
         artifact_path: Some(image.clone()),
-        expected_digest: Some(seal_bytes(b"HEALER-OK")),
+        expected_digest: Some(seal_bytes(b"HEALER-OK").expect("seal")),
         config_path: Some(cfg.clone()),
-        expected_config_digest: Some(seal_bytes(cfg_bytes)),
+        expected_config_digest: Some(seal_bytes(cfg_bytes).expect("seal")),
         reexec_after_image_restore: false,
         restart_budget: 3,
         allowed_path_roots: Vec::new(),
@@ -167,7 +169,7 @@ fn self_heal_repeated_corruption_storm() {
 
     let dir = tempfile::tempdir().unwrap();
     let (artifact, good) = write_pair(dir.path(), "storm.bin", b"STABLE-SELF", None);
-    let digest = seal_bytes(b"STABLE-SELF");
+    let digest = seal_bytes(b"STABLE-SELF").expect("seal");
 
     let mut round = 0u32;
     while round < 32 {
@@ -237,7 +239,7 @@ fn engine_explicit_self_heal_api() {
         .self_heal(SelfHealConfig {
             known_good_path: good,
             artifact_path: Some(artifact.clone()),
-            expected_digest: Some(seal_bytes(b"API-GOOD")),
+            expected_digest: Some(seal_bytes(b"API-GOOD").expect("seal")),
             config_path: None,
             expected_config_digest: None,
             reexec_after_image_restore: false,
@@ -254,10 +256,11 @@ fn kdl_self_heal_parses_artifact_and_config() {
     let cfg = load_kdl_str(
         r#"
 lovelacer {
+    allowed_path_root "/opt/app"
     self_heal {
-        known_good "/tmp/known"
-        artifact "/tmp/art"
-        config "/tmp/cfg.kdl"
+        known_good "/opt/app/known"
+        artifact "/opt/app/art"
+        config "/opt/app/cfg.kdl"
         reexec_after_restore #false
     }
 }
@@ -266,17 +269,18 @@ lovelacer {
     .unwrap();
     assert_eq!(
         cfg.self_heal_known_good.as_deref(),
-        Some(std::path::Path::new("/tmp/known"))
+        Some(std::path::Path::new("/opt/app/known"))
     );
     assert_eq!(
         cfg.self_heal_artifact.as_deref(),
-        Some(std::path::Path::new("/tmp/art"))
+        Some(std::path::Path::new("/opt/app/art"))
     );
     assert_eq!(
         cfg.self_heal_config.as_deref(),
-        Some(std::path::Path::new("/tmp/cfg.kdl"))
+        Some(std::path::Path::new("/opt/app/cfg.kdl"))
     );
     assert!(!cfg.self_heal_reexec);
+    assert_eq!(cfg.allowed_path_roots.len(), 1);
 }
 
 #[test]
@@ -288,7 +292,7 @@ fn self_checks_detect_corrupt_then_pass_after_heal() {
 
     let dir = tempfile::tempdir().unwrap();
     let (artifact, good) = write_pair(dir.path(), "chk.bin", b"CHECK-GOOD", Some(b"CHECK-BAD"));
-    let digest = seal_bytes(b"CHECK-GOOD");
+    let digest = seal_bytes(b"CHECK-GOOD").expect("seal");
 
     let check_cfg = SelfCheckConfig {
         known_good_path: good.clone(),
@@ -324,7 +328,7 @@ fn self_checks_detect_corrupt_then_pass_after_heal() {
     let after = reset_and_self_check(check_cfg).unwrap();
     assert!(after.all_ok, "{after:?}");
     assert!(path_matches_digest(&artifact, digest).unwrap());
-    assert_eq!(seal_bytes(b"CHECK-GOOD"), digest);
+    assert_eq!(seal_bytes(b"CHECK-GOOD").expect("seal"), digest);
 }
 
 #[test]
@@ -339,7 +343,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
     install_self_health_monitors(SelfCheckConfig {
         known_good_path: good.clone(),
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(seal_bytes(b"MON-GOOD")),
+        expected_digest: Some(seal_bytes(b"MON-GOOD").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         require_nominal_mode: false,
@@ -360,7 +364,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
     run_self_heal(SelfHealConfig {
         known_good_path: good.clone(),
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(seal_bytes(b"MON-GOOD")),
+        expected_digest: Some(seal_bytes(b"MON-GOOD").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -372,7 +376,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
     install_self_health_monitors(SelfCheckConfig {
         known_good_path: good,
         artifact_path: Some(artifact),
-        expected_digest: Some(seal_bytes(b"MON-GOOD")),
+        expected_digest: Some(seal_bytes(b"MON-GOOD").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         require_nominal_mode: false,
@@ -401,15 +405,20 @@ fn self_heal_from_env_and_seal_config() {
     unsafe {
         std::env::set_var(lovelacer::ENV_KNOWN_GOOD, &good);
         std::env::set_var(lovelacer::ENV_SELF_HEAL_REEXEC, "0");
+        // Tempdir artifacts are outside the exe parent; opt into unrestricted
+        // trusted-host mode for this fixture (explicit SelfHealConfig still
+        // uses empty roots the same way).
+        std::env::set_var(lovelacer::ENV_ALLOW_UNRESTRICTED_PATHS, "1");
     }
     let mut from_env = SelfHealConfig::from_env().unwrap();
     assert!(!from_env.reexec_after_image_restore);
+    assert!(from_env.allowed_path_roots.is_empty());
     from_env.artifact_path = Some(artifact.clone());
     from_env.config_path = Some(cfg_path.clone());
-    from_env.expected_digest = Some(seal_bytes(b"ENV-GOOD"));
+    from_env.expected_digest = Some(seal_bytes(b"ENV-GOOD").expect("seal"));
     from_env = from_env.seal_config_digest().unwrap();
     // Sealing a corrupt config would seal the bad bytes; set expected explicitly.
-    from_env.expected_config_digest = Some(seal_bytes(cfg_bytes));
+    from_env.expected_config_digest = Some(seal_bytes(cfg_bytes).expect("seal"));
 
     let report = run_self_heal(from_env).unwrap();
     assert!(report.image_restored);
@@ -420,6 +429,7 @@ fn self_heal_from_env_and_seal_config() {
     unsafe {
         std::env::remove_var(lovelacer::ENV_KNOWN_GOOD);
         std::env::remove_var(lovelacer::ENV_SELF_HEAL_REEXEC);
+        std::env::remove_var(lovelacer::ENV_ALLOW_UNRESTRICTED_PATHS);
     }
 }
 
@@ -433,7 +443,7 @@ fn self_heal_missing_known_good_errors() {
     let err = run_self_heal(SelfHealConfig {
         known_good_path: missing,
         artifact_path: Some(artifact),
-        expected_digest: Some(seal_bytes(b"x")),
+        expected_digest: Some(seal_bytes(b"x").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -453,7 +463,7 @@ fn self_heal_records_unit_names_in_history_on_mismatch_check() {
     let _ = run_self_checks(SelfCheckConfig {
         known_good_path: good,
         artifact_path: Some(artifact),
-        expected_digest: Some(seal_bytes(b"H-GOOD")),
+        expected_digest: Some(seal_bytes(b"H-GOOD").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         require_nominal_mode: false,

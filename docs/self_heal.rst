@@ -118,3 +118,10 @@ Environment
 * ``LOVELACER_KNOWN_GOOD`` — known-good image path for ``SelfHealConfig::from_env``
 * ``LOVELACER_SELF_HEAL_REEXEC`` — ``1``/``true`` to re-exec after restore
   (default when using ``from_env``: enabled)
+* ``LOVELACER_ALLOWED_PATH_ROOT`` — absolute confining roots (``:`` / ``;``
+  separated); ``/`` and drive roots are rejected
+* ``LOVELACER_ALLOW_UNRESTRICTED_PATHS`` — trusted-host opt-in for empty roots
+  (same trust class as ``LOVELACER_KNOWN_GOOD``). Re-exec after restore
+  defaults on only for confined env mode when the known-good is a sibling of
+  the current executable; otherwise set ``LOVELACER_SELF_HEAL_REEXEC``
+  explicitly.

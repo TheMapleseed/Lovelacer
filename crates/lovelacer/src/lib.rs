@@ -47,7 +47,9 @@ pub use class_contracts::{
     eval_class_contracts, get_class_contract, register_class_contract,
 };
 pub use cleanup::ScopeGuard;
-pub use config::{EngineConfig, StrategyKind, TerminalPolicy, load_kdl, load_kdl_str};
+pub use config::{
+    EngineConfig, StrategyKind, TerminalPolicy, load_kdl, load_kdl_str, normalize_path_policy,
+};
 pub use constrained::{RangeI64, RangeI64Params, RangeU64, RangeU64Params};
 pub use contract_cases::{
     ContractCase, ContractCaseReport, ContractCaseSet, ContractCaseSetParams, MAX_CONTRACT_CASES,
@@ -85,6 +87,11 @@ pub use n_version::{
     MAX_N_VERSIONS, NVersionParams, NVersionPolicy, NVersionReport, NVersionSet, VersionBody,
     run_n_version,
 };
+pub use paths::{
+    confining_parent_of, default_self_heal_path_roots, is_filesystem_root,
+    reject_world_writable_ancestor_chain, reject_world_writable_dir, require_absolute_root,
+    require_absolute_roots, require_confining_root, require_confining_roots,
+};
 pub use pool::StaticPool;
 pub use protected::{
     EntryCallParams, MAX_ENTRY_WAIT_ITERS, ProtectedObject, ProtectedObjectParams, TimedEntryParams,
@@ -103,8 +110,9 @@ pub use self_check::{
     seal_bytes, sweep_self_health,
 };
 pub use self_heal::{
-    ENV_KNOWN_GOOD, ENV_SELF_HEAL_REEXEC, SELF_CONFIG_UNIT, SELF_IMAGE_UNIT, SelfHealConfig,
-    SelfHealReport, image_was_restored, run_self_heal,
+    ENV_ALLOW_UNRESTRICTED_PATHS, ENV_ALLOWED_PATH_ROOT, ENV_KNOWN_GOOD, ENV_SELF_HEAL_REEXEC,
+    SELF_CONFIG_UNIT, SELF_IMAGE_UNIT, SelfHealConfig, SelfHealReport, image_was_restored,
+    run_self_heal,
 };
 pub use strategy::{
     BinaryIntegrity, CheckpointRollback, ContractsRecovery, FaultEvent, HealContext, HealStrategy,
@@ -140,5 +148,22 @@ pub const WORKER_IPC_FD_ENV: &str = "LOVELACER_IPC_FD";
 /// Environment variable for the worker auth read FD (Unix).
 pub const WORKER_AUTH_FD_ENV: &str = "LOVELACER_AUTH_FD";
 
-/// Magic prefix written by the supervisor on the auth FD (`LVA1`).
+/// Environment variable for the worker auth channel (Windows).
+///
+/// Named pipe path (`\\.\pipe\lovelacer-auth-…`) whose server end holds the
+/// auth record. The channel is **not** an inheritable `HANDLE` (avoids
+/// concurrent `CreateProcess` stealing the auth pipe).
+pub const WORKER_AUTH_HANDLE_ENV: &str = "LOVELACER_AUTH_HANDLE";
+
+/// Magic prefix written by the supervisor on the auth FD / handle (`LVA1`).
 pub const WORKER_AUTH_MAGIC: &[u8; 4] = b"LVA1";
+
+/// Supervisor PID field length in the worker auth record (little-endian `u32`).
+pub const WORKER_AUTH_PID_LEN: usize = 4;
+
+/// Random token length in the worker auth record.
+pub const WORKER_AUTH_TOKEN_LEN: usize = 32;
+
+/// Full auth record size: magic + supervisor pid + token.
+pub const WORKER_AUTH_RECORD_LEN: usize =
+    WORKER_AUTH_MAGIC.len() + WORKER_AUTH_PID_LEN + WORKER_AUTH_TOKEN_LEN;

@@ -49,6 +49,12 @@ typedef struct LovelacerConfig {
     int in_process;
     uint32_t hang_timeout_ms; /* 0 => disabled (wait until exit) */
     uint32_t kill_grace_ms;   /* SIGTERM→SIGKILL grace after hang */
+    /**
+     * Optional path allowlist for worker_exe (absolute confining directory roots;
+     * filesystem / drive roots are rejected).
+     * NULL or empty list => unrestricted (trusted host).
+     */
+    const char *const *allowed_path_roots;
 } LovelacerConfig;
 
 /** Extended self-heal parameters (nullable paths may be NULL). */
@@ -58,6 +64,14 @@ typedef struct LovelacerSelfHealParams {
     const char *config_path;     /* optional */
     int reexec;                  /* non-zero => re-exec after image restore */
     uint32_t restart_budget;     /* 0 => use default 3 */
+    /**
+     * Absolute confining directory roots for restore paths.
+     * NULL => default confine to current executable's parent directory.
+     * Explicit empty list ({ NULL }) => unrestricted trusted-host mode.
+     * Non-empty NULL-terminated list => those absolute roots only
+     * (filesystem / drive roots rejected).
+     */
+    const char *const *allowed_path_roots;
 } LovelacerSelfHealParams;
 
 /** Self-check input (nullable paths may be NULL). */

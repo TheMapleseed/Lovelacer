@@ -1,6 +1,6 @@
 //! Policy engine: select strategy, run units, apply terminal policy.
 
-use crate::config::{EngineConfig, StrategyKind, TerminalPolicy, load_kdl};
+use crate::config::{EngineConfig, StrategyKind, TerminalPolicy, load_kdl, normalize_path_policy};
 use crate::error::{Error, Result};
 use crate::fault_history::{RecordFaultParams, record_fault};
 use crate::mode::{ModeRequest, SystemMode, request_mode};
@@ -50,6 +50,9 @@ pub struct UnitRunResult {
 #[derive(Debug, Default)]
 pub struct EngineBuilder {
     config: EngineConfig,
+    /// `None` = fluent-builder default (empty roots ⇒ unrestricted at build).
+    /// `Some` = caller set an explicit unrestricted policy; never override.
+    unrestricted_explicit: Option<bool>,
 }
 
 impl EngineBuilder {
@@ -60,6 +63,8 @@ impl EngineBuilder {
 
     /// Replace the entire config.
     pub fn config(mut self, config: EngineConfig) -> Self {
+        // Treat the provided flag as explicit so build() will not flip it.
+        self.unrestricted_explicit = Some(config.allow_unrestricted_paths);
         self.config = config;
         self
     }
@@ -145,16 +150,80 @@ impl EngineBuilder {
         self
     }
 
+    /// Restrict integrity / worker / self-heal paths to these absolute roots.
+    pub fn allowed_path_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.config.allowed_path_roots = roots;
+        self.config.allow_unrestricted_paths = false;
+        self.unrestricted_explicit = Some(false);
+        self
+    }
+
+    /// Trusted-host opt-in: keep empty path roots unrestricted.
+    ///
+    /// Passing `false` is honored at [`Self::build`] (exe-parent defaults fill
+    /// empty roots so path checks are never silently skipped).
+    pub fn allow_unrestricted_paths(mut self, yes: bool) -> Self {
+        self.config.allow_unrestricted_paths = yes;
+        self.unrestricted_explicit = Some(yes);
+        self
+    }
+
     /// Load overrides from a KDL file.
     pub fn from_kdl_file(mut self, path: impl AsRef<Path>) -> Result<Self> {
         self.config = load_kdl(path)?;
+        // KDL never authorizes unrestricted roots.
+        self.unrestricted_explicit = Some(false);
         Ok(self)
     }
 
     /// Build the engine (runs configured self-heal first when enabled).
-    pub fn build(self) -> Result<Engine> {
+    pub fn build(mut self) -> Result<Engine> {
+        if self.config.allowed_path_roots.is_empty() {
+            match self.unrestricted_explicit {
+                None => {
+                    let needs_confine = self.config.self_heal_known_good.is_some()
+                        || self.config.worker_exe.is_some();
+                    if needs_confine {
+                        // Derive confining roots from exe parent + configured
+                        // path parents instead of fail-open unrestricted.
+                        self.config.allowed_path_roots =
+                            derive_builder_path_roots(&self.config)?;
+                        self.config.allow_unrestricted_paths = false;
+                    } else {
+                        self.config.allow_unrestricted_paths = true;
+                    }
+                }
+                Some(yes) => self.config.allow_unrestricted_paths = yes,
+            }
+        }
         Engine::from_config(self.config)
     }
+}
+
+/// Absolute confining roots covering the exe parent and configured path parents.
+fn derive_builder_path_roots(cfg: &EngineConfig) -> Result<Vec<PathBuf>> {
+    let mut roots = crate::paths::default_self_heal_path_roots()?;
+    push_confining_parent(&mut roots, cfg.worker_exe.as_deref())?;
+    push_confining_parent(&mut roots, cfg.self_heal_known_good.as_deref())?;
+    push_confining_parent(&mut roots, cfg.self_heal_artifact.as_deref())?;
+    push_confining_parent(&mut roots, cfg.self_heal_config.as_deref())?;
+    crate::paths::require_confining_roots(&roots)?;
+    Ok(roots)
+}
+
+fn push_confining_parent(roots: &mut Vec<PathBuf>, path: Option<&Path>) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    // Logical parent only — do not follow a final-component symlink into the
+    // target's directory (that would widen the allowlist).
+    let Some(parent) = crate::paths::confining_parent_of(path)? else {
+        return Ok(());
+    };
+    if !roots.iter().any(|r| r == &parent) {
+        roots.push(parent);
+    }
+    Ok(())
 }
 
 /// Policy engine that runs named units under a heal strategy.
@@ -179,7 +248,11 @@ impl Engine {
     ///
     /// When [`EngineConfig::self_heal_known_good`] is set, runs
     /// [`Self::self_heal`] before the engine is returned.
-    pub fn from_config(config: EngineConfig) -> Result<Self> {
+    ///
+    /// Path policy is normalized first: empty roots without
+    /// [`EngineConfig::allow_unrestricted_paths`] gain exe-parent confinement.
+    pub fn from_config(mut config: EngineConfig) -> Result<Self> {
+        normalize_path_policy(&mut config)?;
         if let Some(known_good) = config.self_heal_known_good.clone() {
             let _ = run_self_heal(SelfHealConfig {
                 known_good_path: known_good,

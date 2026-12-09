@@ -20,7 +20,7 @@ fn stress_self_heal_on_self_storm() {
     let good = dir.path().join("healer.known_good");
     let payload = b"LOVELACER-SELF-STABLE-IMAGE";
     std::fs::write(&good, payload).unwrap();
-    let digest = seal_bytes(payload);
+    let digest = seal_bytes(payload).expect("seal");
 
     let mut cycle = 0u32;
     while cycle < 64 {
@@ -106,7 +106,7 @@ fn stress_self_health_monitor_detect_heal_cycle() {
     let good = dir.path().join("mon.good");
     std::fs::write(&good, b"MON-OK").unwrap();
     std::fs::write(&artifact, b"MON-BAD").unwrap();
-    let digest = seal_bytes(b"MON-OK");
+    let digest = seal_bytes(b"MON-OK").expect("seal");
 
     let mut cycle = 0u32;
     while cycle < 16 {

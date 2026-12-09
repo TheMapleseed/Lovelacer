@@ -6,12 +6,16 @@ lovelacer {
     restart_budget 3
     terminal "return_error"
     backoff_ms 50
-    // Set true only for tests / constrained hosts (no process isolation).
+    // in_process #true is rejected in KDL (isolation bypass); use Rust/C API.
     in_process #false
     // Hang kill: 0 disables; otherwise force-kill wedged workers (SIGTERM→SIGKILL).
     // hang_timeout_ms 5000
     // kill_grace_ms 200
-    // Optional path allowlist for worker_exe / self-heal (repeatable).
+    // Optional path allowlist for worker_exe / self-heal (repeatable, absolute,
+    // confining — `/` / drive roots are rejected). When self_heal or worker_exe
+    // is set without roots, KDL defaults to the current executable's parent.
+    // Unrestricted mode is not available from KDL (Rust builder, C empty root
+    // list, or LOVELACER_ALLOW_UNRESTRICTED_PATHS).
     // allowed_path_root "/opt/app"
     // Self-heal: verify/restore this binary from a known-good sibling.
     // self_heal {

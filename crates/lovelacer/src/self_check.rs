@@ -273,7 +273,9 @@ pub fn reset_and_self_check(cfg: SelfCheckConfig) -> Result<SelfCheckReport> {
 }
 
 /// Digest helper exported for hosts sealing known-good images (SHA-256).
-pub fn seal_bytes(bytes: &[u8]) -> IntegrityDigest {
+///
+/// Returns an error when `bytes` exceeds [`crate::MAX_INTEGRITY_BYTES`].
+pub fn seal_bytes(bytes: &[u8]) -> Result<IntegrityDigest> {
     IntegrityDigest::of_bytes(bytes)
 }
 

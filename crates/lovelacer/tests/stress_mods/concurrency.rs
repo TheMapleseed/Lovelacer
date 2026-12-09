@@ -174,7 +174,7 @@ fn stress_mode_transitions_serialized() {
     let _g = stress_guard();
     let mut cycle = 0u32;
     while cycle < 128 {
-        reset_mode();
+        reset_mode(lovelacer::MODE_RESET_CONFIRM).expect("reset");
         assert_eq!(current_mode(), SystemMode::Nominal);
         request_mode(ModeRequest {
             mode: SystemMode::Degraded,
@@ -200,7 +200,7 @@ fn stress_mode_transitions_serialized() {
         .unwrap();
         cycle = cycle.saturating_add(1);
     }
-    reset_mode();
+    reset_mode(lovelacer::MODE_RESET_CONFIRM).expect("reset");
 }
 
 #[test]

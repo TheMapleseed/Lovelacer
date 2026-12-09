@@ -118,7 +118,7 @@ fn binary_integrity_restores_known_good() {
     std::fs::write(&good, b"GOODDATA").unwrap();
     std::fs::write(&artifact, b"BAD!!!!!").unwrap();
 
-    let expected = seal_bytes(b"GOODDATA");
+    let expected = seal_bytes(b"GOODDATA").expect("seal");
     set_integrity_policy(IntegrityPolicy {
         artifact_path: Some(artifact.clone()),
         known_good_path: Some(good),

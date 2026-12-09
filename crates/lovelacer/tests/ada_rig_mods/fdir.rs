@@ -98,7 +98,7 @@ fn d3_binary_integrity() {
     set_integrity_policy(IntegrityPolicy {
         artifact_path: Some(artifact.clone()),
         known_good_path: Some(good),
-        expected_digest: Some(seal_bytes(b"GOOD")),
+        expected_digest: Some(seal_bytes(b"GOOD").expect("seal")),
         allowed_path_roots: Vec::new(),
     });
     fn unit() -> Result<(), String> {
@@ -131,7 +131,7 @@ fn d4_self_heal_image() {
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
         artifact_path: Some(artifact.clone()),
-        expected_digest: Some(seal_bytes(b"SELF-OK")),
+        expected_digest: Some(seal_bytes(b"SELF-OK").expect("seal")),
         config_path: None,
         expected_config_digest: None,
         reexec_after_image_restore: false,
@@ -282,7 +282,7 @@ fn d8_fault_history() {
 #[test]
 fn d9_mode_management() {
     let _g = rig_guard();
-    reset_mode();
+    reset_mode(lovelacer::MODE_RESET_CONFIRM).expect("reset");
     assert_eq!(current_mode(), SystemMode::Nominal);
     assert_eq!(
         request_mode(ModeRequest {
@@ -335,5 +335,5 @@ fn d9_mode_management() {
         other => panic!("expected Degraded, got {other:?}"),
     }
     assert_eq!(current_mode(), SystemMode::Degraded);
-    reset_mode();
+    reset_mode(lovelacer::MODE_RESET_CONFIRM).expect("reset");
 }

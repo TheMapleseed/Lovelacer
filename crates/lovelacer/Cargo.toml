@@ -13,11 +13,13 @@ readme = false
 inventory.workspace = true
 kdl.workspace = true
 thiserror.workspace = true
-libc.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 lovelacer-core = { workspace = true }
 lovelacer-macros = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [features]
 default = ["macros"]

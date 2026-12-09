@@ -75,6 +75,8 @@ pub struct LovelacerConfig {
     pub hang_timeout_ms: u32,
     /// SIGTERM→SIGKILL grace after hang, in milliseconds.
     pub kill_grace_ms: u32,
+    /// Absolute path roots (`null` / empty ⇒ unrestricted for engine_new).
+    pub allowed_path_roots: *const *const c_char,
 }
 
 impl Default for LovelacerConfig {
@@ -87,6 +89,7 @@ impl Default for LovelacerConfig {
             in_process: 0,
             hang_timeout_ms: 0,
             kill_grace_ms: 200,
+            allowed_path_roots: ptr::null(),
         }
     }
 }
@@ -111,6 +114,9 @@ fn terminal_from_c(v: c_int) -> Option<TerminalPolicy> {
 }
 
 fn config_from_c(c: &LovelacerConfig) -> Result<EngineConfig, c_int> {
+    // Engine config: null roots stay unrestricted (trusted C host).
+    let allowed_path_roots = c_path_root_list(c.allowed_path_roots)?.unwrap_or_default();
+    let allow_unrestricted_paths = allowed_path_roots.is_empty();
     Ok(EngineConfig {
         strategy: strategy_from_c(c.strategy).ok_or(LOVELACER_ERR)?,
         restart_budget: c.restart_budget,
@@ -122,12 +128,67 @@ fn config_from_c(c: &LovelacerConfig) -> Result<EngineConfig, c_int> {
         worker_exe: None,
         hang_timeout: Duration::from_millis(u64::from(c.hang_timeout_ms)),
         kill_grace: Duration::from_millis(u64::from(c.kill_grace_ms)),
-        allowed_path_roots: Vec::new(),
+        allowed_path_roots,
+        allow_unrestricted_paths,
         self_heal_known_good: None,
         self_heal_artifact: None,
         self_heal_config: None,
         self_heal_reexec: true,
     })
+}
+
+/// Bound on C-supplied path-root list length (Power of 10 Rule 2).
+const MAX_C_PATH_ROOTS: usize = 64;
+
+/// Parse a NULL-terminated C array of absolute path roots.
+///
+/// Returns `None` when `roots` is null (caller chooses a default). Returns
+/// `Some(vec)` for an explicit list, including empty (`{ NULL }`) which means
+/// unrestricted trusted-host mode.
+///
+/// # Safety
+///
+/// `roots` must be null or point to a NULL-terminated list of valid C strings.
+fn c_path_root_list(roots: *const *const c_char) -> Result<Option<Vec<PathBuf>>, c_int> {
+    if roots.is_null() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < MAX_C_PATH_ROOTS {
+        // SAFETY: roots is a caller-provided NULL-terminated pointer array.
+        let entry = unsafe { *roots.add(index) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: entry is a NUL-terminated C string from the caller list.
+        let cstr = unsafe { CStr::from_ptr(entry) };
+        let Ok(path) = cstr.to_str() else {
+            return Err(LOVELACER_ERR);
+        };
+        if path.is_empty() || path.len() > 4096 || !std::path::Path::new(path).is_absolute() {
+            return Err(LOVELACER_ERR);
+        }
+        out.push(PathBuf::from(path));
+        index = index.saturating_add(1);
+    }
+    if index >= MAX_C_PATH_ROOTS {
+        // SAFETY: check whether the list was truncated without a terminator.
+        let entry = unsafe { *roots.add(MAX_C_PATH_ROOTS) };
+        if !entry.is_null() {
+            return Err(LOVELACER_ERR);
+        }
+    }
+    Ok(Some(out))
+}
+
+fn self_heal_roots_from_c(roots: *const *const c_char) -> Result<Vec<PathBuf>, c_int> {
+    match c_path_root_list(roots)? {
+        // NULL => confine to current executable parent (safe default).
+        None => lovelacer::default_self_heal_path_roots().map_err(|_| LOVELACER_ERR),
+        // Explicit list, including empty `{ NULL }` => unrestricted trusted host.
+        Some(list) => Ok(list),
+    }
 }
 
 fn map_error(err: lovelacer::Error) -> c_int {
@@ -309,6 +370,8 @@ pub struct LovelacerSelfHealParams {
     pub reexec: c_int,
     /// Restart budget; `0` means default `3`.
     pub restart_budget: u32,
+    /// Absolute path roots: `null` ⇒ current-exe parent; empty `{ NULL }` ⇒ unrestricted.
+    pub allowed_path_roots: *const *const c_char,
 }
 
 /// C parameters for [`lovelacer_self_check`].
@@ -376,6 +439,7 @@ pub unsafe extern "C" fn lovelacer_self_heal(
         config_path: ptr::null(),
         reexec,
         restart_budget: 3,
+        allowed_path_roots: ptr::null(),
     };
     // SAFETY: stack params with caller path pointer.
     unsafe { lovelacer_self_heal_ex(&params) }
@@ -406,6 +470,10 @@ pub unsafe extern "C" fn lovelacer_self_heal_ex(params: *const LovelacerSelfHeal
     } else {
         params.restart_budget
     };
+    let allowed_path_roots = match self_heal_roots_from_c(params.allowed_path_roots) {
+        Ok(roots) => roots,
+        Err(code) => return code,
+    };
     match run_self_heal(SelfHealConfig {
         known_good_path: known_good,
         artifact_path,
@@ -414,7 +482,7 @@ pub unsafe extern "C" fn lovelacer_self_heal_ex(params: *const LovelacerSelfHeal
         expected_config_digest: None,
         reexec_after_image_restore: params.reexec != 0,
         restart_budget: budget,
-        allowed_path_roots: Vec::new(),
+        allowed_path_roots,
     }) {
         Ok(_) => LOVELACER_OK,
         Err(err) => map_error(err),
@@ -535,7 +603,7 @@ pub extern "C" fn lovelacer_reset_mode(confirm: c_int) {
     if confirm != LOVELACER_MODE_RESET_CONFIRM {
         return;
     }
-    reset_mode();
+    let _ = reset_mode(confirm);
 }
 
 /// Non-zero when the last self-heal restore rewrote the image.

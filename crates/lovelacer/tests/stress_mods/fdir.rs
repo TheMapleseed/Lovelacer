@@ -202,7 +202,7 @@ fn stress_self_heal_and_integrity_churn() {
         let report = run_self_heal(SelfHealConfig {
             known_good_path: good.clone(),
             artifact_path: Some(artifact.clone()),
-            expected_digest: Some(seal_bytes(b"STRESS-GOOD")),
+            expected_digest: Some(seal_bytes(b"STRESS-GOOD").expect("seal")),
             config_path: None,
             expected_config_digest: None,
             reexec_after_image_restore: false,
@@ -218,7 +218,7 @@ fn stress_self_heal_and_integrity_churn() {
         set_integrity_policy(IntegrityPolicy {
             artifact_path: Some(artifact.clone()),
             known_good_path: Some(good),
-            expected_digest: Some(seal_bytes(b"STRESS-GOOD")),
+            expected_digest: Some(seal_bytes(b"STRESS-GOOD").expect("seal")),
             allowed_path_roots: Vec::new(),
         });
         let engine = Engine::builder()

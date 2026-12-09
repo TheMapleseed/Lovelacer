@@ -37,19 +37,37 @@ Subprocess supervisor
 2. Parent waits for the child (optional ``hang_timeout`` / ``hang_timeout_ms``).
 3. On hang: SIGTERM, wait ``kill_grace`` / ``kill_grace_ms``, then SIGKILL;
    fault kind ``Hang``; heal/restart within budget.
-4. Unix: parent writes an auth record (``LVA1`` + random token) on
-   ``LOVELACER_AUTH_FD``; the worker refuses to run without it. Soft-fault
-   messages use ``LOVELACER_IPC_FD`` and are read **after** the child exits
-   (so a wedged worker cannot block the supervisor on IPC). Workers are
-   spawned in their own process group for hang SIGTERM/SIGKILL.
+4. Parent writes an auth record (``LVA1`` + supervisor pid + random token)
+   on a pipe channel (Unix ``LOVELACER_AUTH_FD`` inherited FD; Windows
+   ``LOVELACER_AUTH_HANDLE`` named pipe path — not an inheritable HANDLE),
+   closes the write end after the worker connects, and the worker verifies
+   parent-pid binding with a bounded timed read. Soft-fault messages use
+   ``LOVELACER_IPC_FD`` (Unix) and are read **after** the child exits.
+   Workers are spawned in their own process group for hang SIGTERM/SIGKILL.
+   On Windows, worker ``CreateProcess`` uses an explicit HANDLE_LIST so only
+   stderr is inherited from the supervisor.
 5. Parent maps exit / signal / hang / IPC message to ``Fault``, then heals.
 
-Integrity digests are **SHA-256**. Restore stages via an exclusive
-non-symlink temp file, keeps a backup for rollback on post-publish mismatch,
-and re-verifies digests against the sealed expectation (no reseal-to-attacker).
-Paths for known-good / artifact / ``worker_exe`` reject symlinks and may be
-constrained with KDL ``allowed_path_root`` (repeatable; empty = unrestricted
-trusted-host selection).
+Integrity digests are **SHA-256** (buffers/files larger than 64 MiB error;
+no silent truncation). Restore stages via an exclusive non-symlink temp file,
+opens known-good without following final-component symlinks (Unix:
+``O_NOFOLLOW`` + ``fstat``), keeps a backup for rollback on post-publish
+mismatch, and re-verifies digests against the sealed expectation (no
+reseal-to-attacker). Path roots must be absolute and confining (not ``/`` or a drive root).
+Env-driven / simple-C self-heal and KDL ``self_heal`` / ``worker_exe``
+(without roots) default to the current executable's parent directory.
+Unrestricted mode and ``in_process #true`` are out-of-band only
+(``LOVELACER_ALLOW_UNRESTRICTED_PATHS``, Rust builder / C API) — not
+selectable from KDL. Env unrestricted mode requires an explicit
+``LOVELACER_SELF_HEAL_REEXEC`` to re-exec after restore. Hang-kill: Linux
+holds a ``pidfd`` from spawn; macOS/FreeBSD/Linux verify parent-pid (other
+Unix uses ``waitid`` ``WNOWAIT``) before process-group SIGTERM→SIGKILL.
+Worker auth uses an inherited pipe (Unix FD / Windows HANDLE); the parent
+closes its auth read end after spawn; Unix workers scrub surplus FDs in
+``pre_exec``. Integrity opens refuse final-component symlinks/reparse points
+on Unix and Windows (fail closed elsewhere). Post-restore re-exec uses a
+host-local signature refresh only where the OS requires it (``codesign``
+gets a ``--`` operand separator on macOS).
 
 ``hang_timeout`` of zero (default) waits until the child exits — crash restart
 only. Set a positive timeout for hang detection on running systems.

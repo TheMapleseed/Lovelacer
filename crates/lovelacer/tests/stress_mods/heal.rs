@@ -167,7 +167,7 @@ fn stress_degrade_mode_storm() {
 
     let mut round = 0u32;
     while round < 64 {
-        reset_mode();
+        reset_mode(lovelacer::MODE_RESET_CONFIRM).expect("reset");
         N.store(0, Ordering::SeqCst);
         let engine = Engine::builder()
             .in_process(true)
@@ -183,7 +183,7 @@ fn stress_degrade_mode_storm() {
         assert_eq!(current_mode(), SystemMode::Degraded);
         round = round.saturating_add(1);
     }
-    reset_mode();
+    reset_mode(lovelacer::MODE_RESET_CONFIRM).expect("reset");
 }
 
 #[test]
