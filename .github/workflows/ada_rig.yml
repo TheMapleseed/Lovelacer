@@ -17,6 +17,14 @@ jobs:
         run: cargo test -p lovelacer --test ada_rig print_featureset_summary -- --nocapture
       - name: Coverage report
         run: cargo test -p lovelacer --test ada_rig g4_checklist_to_test_coverage_report -- --nocapture
+      - name: Self-heal + self-checks
+        run: cargo test -p lovelacer --test self_heal -- --nocapture
+      - name: Stress battery
+        run: cargo test -p lovelacer --test stress_rig -- --nocapture
+      - name: Full crate tests
+        run: cargo test -p lovelacer
+      - name: Clippy (deny warnings)
+        run: cargo clippy -p lovelacer --all-targets -- -D warnings
       - name: List backlog scaffolds
         run: cargo test -p lovelacer --test ada_rig -- --list | tee /tmp/ada_rig_list.txt
       - name: Backlog count

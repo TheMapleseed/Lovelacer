@@ -99,6 +99,10 @@ pub struct EngineConfig {
     /// When set, [`crate::Engine::from_config`] runs self-heal against this
     /// known-good image before returning.
     pub self_heal_known_good: Option<PathBuf>,
+    /// Optional artifact path for bootstrap self-heal (defaults to current exe).
+    pub self_heal_artifact: Option<PathBuf>,
+    /// Optional config path verified during bootstrap self-heal.
+    pub self_heal_config: Option<PathBuf>,
     /// Re-exec after self-heal restores a corrupted image (default true when
     /// self-heal is enabled via KDL).
     pub self_heal_reexec: bool,
@@ -116,6 +120,8 @@ impl Default for EngineConfig {
             restart_window_max: 0,
             worker_exe: None,
             self_heal_known_good: None,
+            self_heal_artifact: None,
+            self_heal_config: None,
             self_heal_reexec: true,
         }
     }
@@ -234,6 +240,20 @@ fn apply_self_heal_node(node: &KdlNode, cfg: &mut EngineConfig) -> Result<()> {
                 }
                 "reexec_after_restore" => {
                     cfg.self_heal_reexec = entry_bool(child, "reexec_after_restore")?;
+                }
+                "artifact" => {
+                    if let Some(entry) = child.entries().first() {
+                        if let Some(s) = entry.value().as_string() {
+                            cfg.self_heal_artifact = Some(PathBuf::from(s));
+                        }
+                    }
+                }
+                "config" => {
+                    if let Some(entry) = child.entries().first() {
+                        if let Some(s) = entry.value().as_string() {
+                            cfg.self_heal_config = Some(PathBuf::from(s));
+                        }
+                    }
                 }
                 other => {
                     return Err(Error::Config(format!("unknown self_heal child '{other}'")));

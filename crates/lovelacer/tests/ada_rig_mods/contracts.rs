@@ -195,9 +195,57 @@ fn a7_contract_cases() {
 }
 
 #[test]
-#[ignore = "Ada featureset A8: class-wide contracts not implemented"]
 fn a8_class_wide_contracts() {
-    panic!("implement class-wide contracts");
+    use lovelacer::{
+        ClassContract, ClassContractParams, Engine, StrategyKind, TerminalPolicy,
+        bind_unit_to_class, clear_class_contracts, register_class_contract, register_unit,
+    };
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let _g = rig_guard();
+    clear_contracts();
+    clear_class_contracts();
+    static CLASS_PRE: AtomicU32 = AtomicU32::new(0);
+    CLASS_PRE.store(0, Ordering::SeqCst);
+
+    fn unit() -> Result<(), String> {
+        Ok(())
+    }
+    fn class_pre() -> Result<(), String> {
+        if CLASS_PRE.load(Ordering::SeqCst) == 0 {
+            CLASS_PRE.store(1, Ordering::SeqCst);
+            Err("class not ready".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    register_unit("rig_a8", unit);
+    bind_unit_to_class("rig_a8", "Sensor").unwrap();
+    register_class_contract(ClassContract::new(ClassContractParams {
+        class: "Sensor".into(),
+        precondition: Some(class_pre),
+        postcondition: None,
+        invariant: None,
+    }))
+    .unwrap();
+
+    let engine = Engine::builder()
+        .strategy(StrategyKind::ContractsRecovery)
+        .terminal(TerminalPolicy::ReturnError)
+        .backoff(Duration::ZERO)
+        .restart_budget(3)
+        .build()
+        .unwrap();
+    // First attempt fails class pre; no unit recovery — budget may exhaust unless
+    // we only need the class check to fire. Use a unit recovery that also arms class.
+    // Class pre self-arms on first fail, so second attempt passes.
+    assert_eq!(
+        engine.run_unit("rig_a8").unwrap(),
+        RunOutcome::Success { restarts: 1 }
+    );
+    clear_class_contracts();
+    clear_contracts();
 }
 
 #[test]

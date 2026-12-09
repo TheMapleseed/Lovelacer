@@ -107,6 +107,8 @@ fn config_from_c(c: &LovelacerConfig) -> Result<EngineConfig, c_int> {
         restart_window_max: 0,
         worker_exe: None,
         self_heal_known_good: None,
+        self_heal_artifact: None,
+        self_heal_config: None,
         self_heal_reexec: true,
     })
 }

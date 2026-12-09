@@ -113,6 +113,18 @@ impl EngineBuilder {
         self
     }
 
+    /// Override the artifact verified during bootstrap self-heal.
+    pub fn self_heal_artifact(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config.self_heal_artifact = Some(path.into());
+        self
+    }
+
+    /// Optional config path verified during bootstrap self-heal.
+    pub fn self_heal_config(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config.self_heal_config = Some(path.into());
+        self
+    }
+
     /// Whether to re-exec after self-heal restores the image.
     pub fn self_heal_reexec(mut self, yes: bool) -> Self {
         self.config.self_heal_reexec = yes;
@@ -157,9 +169,9 @@ impl Engine {
         if let Some(known_good) = config.self_heal_known_good.clone() {
             let _ = run_self_heal(SelfHealConfig {
                 known_good_path: known_good,
-                artifact_path: None,
+                artifact_path: config.self_heal_artifact.clone(),
                 expected_digest: None,
-                config_path: None,
+                config_path: config.self_heal_config.clone(),
                 expected_config_digest: None,
                 reexec_after_image_restore: config.self_heal_reexec,
                 restart_budget: config.restart_budget,

@@ -20,6 +20,20 @@ Bootstrap model
 3. If the image was restored, optional **re-exec** loads the healed bytes
    (``reexec_after_restore`` / ``LOVELACER_SELF_HEAL_REEXEC``).
 
+Self-checks
+-----------
+
+Before and after healing, hosts should call ``run_self_checks`` /
+``reset_and_self_check``:
+
+* ``self_image`` digest vs known-good
+* optional ``self_config`` digest
+* system mode (optionally require Nominal)
+* fault-history capacity bound
+
+``install_self_health_monitors`` registers periodic probes
+(``lovelacer.self_check.image`` / ``.mode``) for ``sweep_self_health``.
+
 Limits (honesty)
 ----------------
 
@@ -38,21 +52,33 @@ Rust
 
 .. code-block:: rust
 
-   use lovelacer::{Engine, SelfHealConfig, TerminalPolicy};
+   use lovelacer::{
+       Engine, SelfCheckConfig, SelfHealConfig, TerminalPolicy, run_self_checks,
+       run_self_heal,
+   };
 
    fn main() -> lovelacer::Result<()> {
        Engine::enter_worker_if_needed();
 
        let engine = Engine::builder()
            .self_heal_known_good("/opt/app/lovelacer.known_good")
+           .self_heal_artifact("/opt/app/lovelacer") // optional override
            .self_heal_reexec(true)
            .terminal(TerminalPolicy::ReturnError)
            .build()?;
 
-       // Or explicit:
-       // engine.self_heal(SelfHealConfig::from_env()?)?;
+       let checks = run_self_checks(SelfCheckConfig {
+           known_good_path: "/opt/app/lovelacer.known_good".into(),
+           artifact_path: Some("/opt/app/lovelacer".into()),
+           expected_digest: None,
+           config_path: None,
+           expected_config_digest: None,
+           require_nominal_mode: true,
+       })?;
+       assert!(checks.all_ok);
 
        let _ = engine;
+       let _ = run_self_heal;
        Ok(())
    }
 
@@ -64,9 +90,17 @@ KDL
    lovelacer {
        self_heal {
            known_good "/opt/app/lovelacer.known_good"
+           artifact "/opt/app/lovelacer"
+           config "/opt/app/lovelacer.kdl"
            reexec_after_restore #true
        }
    }
+
+Tests
+-----
+
+* ``cargo test -p lovelacer --test self_heal`` — functional self-heal + checks
+* ``cargo test -p lovelacer --test stress_rig self_heal_stress`` — corruption storms
 
 Environment
 -----------

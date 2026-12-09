@@ -2,11 +2,13 @@
 resolver = "3"
 members = [
     "crates/lovelacer",
+    "crates/lovelacer-core",
     "crates/lovelacer-macros",
     "crates/lovelacer-ffi",
 ]
 default-members = [
     "crates/lovelacer",
+    "crates/lovelacer-core",
     "crates/lovelacer-macros",
     "crates/lovelacer-ffi",
 ]
@@ -21,6 +23,7 @@ repository = "https://github.com/TheMapleseed/Lovelacer"
 
 [workspace.dependencies]
 lovelacer = { path = "crates/lovelacer", version = "0.1.0" }
+lovelacer-core = { path = "crates/lovelacer-core", version = "0.1.0" }
 lovelacer-macros = { path = "crates/lovelacer-macros", version = "0.1.0" }
 inventory = "0.3"
 kdl = "6"

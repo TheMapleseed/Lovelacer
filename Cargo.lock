@@ -86,10 +86,15 @@ dependencies = [
  "inventory",
  "kdl",
  "libc",
+ "lovelacer-core",
  "lovelacer-macros",
  "tempfile",
  "thiserror",
 ]
+
+[[package]]
+name = "lovelacer-core"
+version = "0.1.0"
 
 [[package]]
 name = "lovelacer-ffi"

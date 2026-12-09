@@ -1,6 +1,7 @@
 //! Ada-style contracts + recovery strategy.
 
 use super::{FaultEvent, HealContext, HealStrategy, StrategyOutcome};
+use crate::class_contracts::{ClassContractPhase, eval_class_contracts};
 use crate::config::StrategyKind;
 use crate::contract_registry::{eval_predicate, get_contract};
 use crate::error::{Error, Result};
@@ -43,6 +44,9 @@ impl HealStrategy for ContractsRecovery {
                 return map_reported(err);
             }
         }
+        if let Err(err) = eval_class_contracts(unit, ClassContractPhase::Pre) {
+            return map_reported(err);
+        }
 
         match unit::run_registered(unit) {
             Ok(()) => {}
@@ -56,6 +60,12 @@ impl HealStrategy for ContractsRecovery {
             if let Err(err) = eval_predicate("invariant", contract.invariant) {
                 return map_reported(err);
             }
+        }
+        if let Err(err) = eval_class_contracts(unit, ClassContractPhase::Post) {
+            return map_reported(err);
+        }
+        if let Err(err) = eval_class_contracts(unit, ClassContractPhase::Invariant) {
+            return map_reported(err);
         }
 
         Ok(StrategyOutcome::Success)

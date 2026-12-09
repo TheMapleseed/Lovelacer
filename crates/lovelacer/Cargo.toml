@@ -22,6 +22,7 @@ macros = ["dep:lovelacer-macros"]
 
 [dev-dependencies]
 tempfile = "3"
+lovelacer-core = { workspace = true }
 
 [lib]
 name = "lovelacer"

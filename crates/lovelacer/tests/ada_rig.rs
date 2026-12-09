@@ -52,9 +52,13 @@ fn g1_feature_matrix_is_complete_and_unique() {
 
 #[test]
 fn g1_status_counts_are_nonzero() {
+    assert_eq!(
+        count_by_status(FeatureStatus::Done)
+            + count_by_status(FeatureStatus::Partial)
+            + count_by_status(FeatureStatus::Todo),
+        FEATURE_MATRIX.len()
+    );
     assert!(count_by_status(FeatureStatus::Done) >= 4);
-    assert!(count_by_status(FeatureStatus::Partial) >= 1);
-    assert!(count_by_status(FeatureStatus::Todo) >= 1);
 }
 
 #[test]

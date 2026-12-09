@@ -1,10 +1,18 @@
-//! Self-heal of the healer: restore corrupted self-image from known-good.
+//! Self-heal of the healer + built-in self-checks.
 #![allow(missing_docs)]
+#![allow(clippy::expect_used)]
+#![allow(clippy::unwrap_used)]
+#![allow(clippy::too_many_arguments)]
 
 use lovelacer::{
-    RunOutcome, SelfHealConfig, clear_integrity_policy, clear_restore_flag, fnv1a64, run_self_heal,
+    Engine, RunOutcome, SELF_CONFIG_UNIT, SELF_IMAGE_UNIT, SelfCheckConfig, SelfHealConfig,
+    TerminalPolicy, clear_fault_history, clear_integrity_policy, clear_restore_flag,
+    clear_self_health_monitors, fault_history, fnv1a64, image_was_restored,
+    install_self_health_monitors, load_kdl_str, path_matches_digest, reset_and_self_check,
+    run_self_checks, run_self_heal, seal_bytes, sweep_self_health,
 };
 use std::sync::Mutex;
+use std::time::Duration;
 
 static SELF_HEAL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -14,6 +22,19 @@ fn guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn write_pair(
+    dir: &std::path::Path,
+    name: &str,
+    good: &[u8],
+    bad: Option<&[u8]>,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let artifact = dir.join(name);
+    let known = dir.join(format!("{name}.known_good"));
+    std::fs::write(&known, good).unwrap();
+    std::fs::write(&artifact, bad.unwrap_or(good)).unwrap();
+    (artifact, known)
+}
+
 #[test]
 fn self_heal_restores_corrupted_image() {
     let _lock = guard();
@@ -21,10 +42,7 @@ fn self_heal_restores_corrupted_image() {
     clear_restore_flag();
 
     let dir = tempfile::tempdir().unwrap();
-    let artifact = dir.path().join("self_image.bin");
-    let good = dir.path().join("self_image.known_good");
-    std::fs::write(&good, b"LOVELACER-GOOD").unwrap();
-    std::fs::write(&artifact, b"CORRUPTED!!!!").unwrap();
+    let (artifact, good) = write_pair(dir.path(), "self_image.bin", b"LOVELACER-GOOD", Some(b"CORRUPTED!!!!"));
 
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
@@ -38,6 +56,7 @@ fn self_heal_restores_corrupted_image() {
     .expect("self_heal");
 
     assert!(report.image_restored);
+    assert!(image_was_restored());
     assert_eq!(report.image, RunOutcome::Success { restarts: 1 });
     assert_eq!(std::fs::read(&artifact).unwrap(), b"LOVELACER-GOOD");
     assert!(!report.reexec_requested);
@@ -50,10 +69,7 @@ fn self_heal_clean_image_no_restore() {
     clear_restore_flag();
 
     let dir = tempfile::tempdir().unwrap();
-    let artifact = dir.path().join("clean.bin");
-    let good = dir.path().join("clean.known_good");
-    std::fs::write(&good, b"CLEAN-IMAGE").unwrap();
-    std::fs::write(&artifact, b"CLEAN-IMAGE").unwrap();
+    let (artifact, good) = write_pair(dir.path(), "clean.bin", b"CLEAN-IMAGE", None);
 
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
@@ -77,10 +93,7 @@ fn self_heal_restores_config_sibling() {
     clear_restore_flag();
 
     let dir = tempfile::tempdir().unwrap();
-    let image = dir.path().join("img.bin");
-    let image_good = dir.path().join("img.good");
-    std::fs::write(&image_good, b"IMG").unwrap();
-    std::fs::write(&image, b"IMG").unwrap();
+    let (image, image_good) = write_pair(dir.path(), "img.bin", b"IMG", None);
 
     let cfg = dir.path().join("lovelacer.kdl");
     let cfg_good = dir.path().join("lovelacer.kdl.known_good");
@@ -103,4 +116,301 @@ fn self_heal_restores_config_sibling() {
         b"strategy \"subprocess_supervisor\"\n"
     );
     assert!(report.config.is_some());
+}
+
+#[test]
+fn self_heal_image_and_config_both_corrupt() {
+    let _lock = guard();
+    clear_integrity_policy();
+    clear_restore_flag();
+    clear_fault_history();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (image, image_good) = write_pair(dir.path(), "both.bin", b"HEALER-OK", Some(b"HEALER-BAD"));
+    let cfg = dir.path().join("app.kdl");
+    let cfg_good = dir.path().join("app.kdl.known_good");
+    let cfg_bytes = b"lovelacer { strategy \"subprocess_supervisor\" }\n";
+    std::fs::write(&cfg_good, cfg_bytes).unwrap();
+    std::fs::write(&cfg, b"BAD-CONFIG").unwrap();
+
+    let report = run_self_heal(SelfHealConfig {
+        known_good_path: image_good,
+        artifact_path: Some(image.clone()),
+        expected_digest: Some(fnv1a64(b"HEALER-OK")),
+        config_path: Some(cfg.clone()),
+        expected_config_digest: Some(fnv1a64(cfg_bytes)),
+        reexec_after_image_restore: false,
+        restart_budget: 3,
+    })
+    .unwrap();
+
+    assert!(report.image_restored);
+    assert_eq!(std::fs::read(&image).unwrap(), b"HEALER-OK");
+    assert_eq!(std::fs::read(&cfg).unwrap(), cfg_bytes);
+    assert_eq!(
+        report.config,
+        Some(RunOutcome::Success { restarts: 1 })
+    );
+}
+
+#[test]
+fn self_heal_repeated_corruption_storm() {
+    let _lock = guard();
+    clear_integrity_policy();
+    clear_restore_flag();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (artifact, good) = write_pair(dir.path(), "storm.bin", b"STABLE-SELF", None);
+    let digest = fnv1a64(b"STABLE-SELF");
+
+    let mut round = 0u32;
+    while round < 32 {
+        std::fs::write(&artifact, format!("CORRUPT-{round}")).unwrap();
+        clear_restore_flag();
+        let report = run_self_heal(SelfHealConfig {
+            known_good_path: good.clone(),
+            artifact_path: Some(artifact.clone()),
+            expected_digest: Some(digest),
+            config_path: None,
+            expected_config_digest: None,
+            reexec_after_image_restore: false,
+            restart_budget: 2,
+        })
+        .unwrap();
+        assert!(report.image_restored, "round {round}");
+        assert_eq!(std::fs::read(&artifact).unwrap(), b"STABLE-SELF");
+        round = round.saturating_add(1);
+    }
+}
+
+#[test]
+fn engine_bootstrap_self_heal_restores_artifact() {
+    let _lock = guard();
+    clear_integrity_policy();
+    clear_restore_flag();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (artifact, good) = write_pair(
+        dir.path(),
+        "boot.bin",
+        b"BOOTSTRAP-GOOD",
+        Some(b"BOOTSTRAP-BAD"),
+    );
+
+    let engine = Engine::builder()
+        .self_heal_known_good(good)
+        .self_heal_artifact(artifact.clone())
+        .self_heal_reexec(false)
+        .terminal(TerminalPolicy::ReturnError)
+        .in_process(true)
+        .backoff(Duration::ZERO)
+        .build()
+        .unwrap();
+
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"BOOTSTRAP-GOOD");
+    let _ = engine;
+}
+
+#[test]
+fn engine_explicit_self_heal_api() {
+    let _lock = guard();
+    clear_integrity_policy();
+    clear_restore_flag();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (artifact, good) = write_pair(dir.path(), "api.bin", b"API-GOOD", Some(b"API-BAD"));
+
+    let engine = Engine::builder()
+        .terminal(TerminalPolicy::ReturnError)
+        .in_process(true)
+        .build()
+        .unwrap();
+
+    let report = engine
+        .self_heal(SelfHealConfig {
+            known_good_path: good,
+            artifact_path: Some(artifact.clone()),
+            expected_digest: Some(fnv1a64(b"API-GOOD")),
+            config_path: None,
+            expected_config_digest: None,
+            reexec_after_image_restore: false,
+            restart_budget: 2,
+        })
+        .unwrap();
+    assert!(report.image_restored);
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"API-GOOD");
+}
+
+#[test]
+fn kdl_self_heal_parses_artifact_and_config() {
+    let cfg = load_kdl_str(
+        r#"
+lovelacer {
+    self_heal {
+        known_good "/tmp/known"
+        artifact "/tmp/art"
+        config "/tmp/cfg.kdl"
+        reexec_after_restore #false
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.self_heal_known_good.as_deref(),
+        Some(std::path::Path::new("/tmp/known"))
+    );
+    assert_eq!(
+        cfg.self_heal_artifact.as_deref(),
+        Some(std::path::Path::new("/tmp/art"))
+    );
+    assert_eq!(
+        cfg.self_heal_config.as_deref(),
+        Some(std::path::Path::new("/tmp/cfg.kdl"))
+    );
+    assert!(!cfg.self_heal_reexec);
+}
+
+#[test]
+fn self_checks_detect_corrupt_then_pass_after_heal() {
+    let _lock = guard();
+    clear_integrity_policy();
+    clear_restore_flag();
+    clear_fault_history();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (artifact, good) = write_pair(dir.path(), "chk.bin", b"CHECK-GOOD", Some(b"CHECK-BAD"));
+    let digest = fnv1a64(b"CHECK-GOOD");
+
+    let check_cfg = SelfCheckConfig {
+        known_good_path: good.clone(),
+        artifact_path: Some(artifact.clone()),
+        expected_digest: Some(digest),
+        config_path: None,
+        expected_config_digest: None,
+        require_nominal_mode: true,
+    };
+
+    let before = run_self_checks(check_cfg.clone()).unwrap();
+    assert!(!before.all_ok);
+    assert!(
+        before
+            .findings
+            .iter()
+            .any(|f| f.id == "self_image" && !f.ok)
+    );
+
+    let heal = run_self_heal(SelfHealConfig {
+        known_good_path: good,
+        artifact_path: Some(artifact.clone()),
+        expected_digest: Some(digest),
+        config_path: None,
+        expected_config_digest: None,
+        reexec_after_image_restore: false,
+        restart_budget: 2,
+    })
+    .unwrap();
+    assert!(heal.image_restored);
+
+    let after = reset_and_self_check(check_cfg).unwrap();
+    assert!(after.all_ok, "{after:?}");
+    assert!(path_matches_digest(&artifact, digest).unwrap());
+    assert_eq!(seal_bytes(b"CHECK-GOOD"), digest);
+}
+
+#[test]
+fn self_health_monitors_fail_on_corrupt_image() {
+    let _lock = guard();
+    clear_self_health_monitors();
+    clear_fault_history();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (artifact, good) = write_pair(dir.path(), "mon.bin", b"MON-GOOD", Some(b"MON-BAD"));
+
+    install_self_health_monitors(SelfCheckConfig {
+        known_good_path: good.clone(),
+        artifact_path: Some(artifact.clone()),
+        expected_digest: Some(fnv1a64(b"MON-GOOD")),
+        config_path: None,
+        expected_config_digest: None,
+        require_nominal_mode: false,
+    })
+    .unwrap();
+
+    let sweep = sweep_self_health();
+    assert!(sweep.failed >= 1);
+    assert!(
+        sweep
+            .failed_names
+            .iter()
+            .any(|n| n.contains("self_check.image"))
+    );
+
+    // Heal then reinstall monitors against restored image.
+    clear_self_health_monitors();
+    run_self_heal(SelfHealConfig {
+        known_good_path: good.clone(),
+        artifact_path: Some(artifact.clone()),
+        expected_digest: Some(fnv1a64(b"MON-GOOD")),
+        config_path: None,
+        expected_config_digest: None,
+        reexec_after_image_restore: false,
+        restart_budget: 2,
+    })
+    .unwrap();
+
+    install_self_health_monitors(SelfCheckConfig {
+        known_good_path: good,
+        artifact_path: Some(artifact),
+        expected_digest: Some(fnv1a64(b"MON-GOOD")),
+        config_path: None,
+        expected_config_digest: None,
+        require_nominal_mode: false,
+    })
+    .unwrap();
+    let sweep_ok = sweep_self_health();
+    assert_eq!(sweep_ok.failed, 0);
+    clear_self_health_monitors();
+}
+
+#[test]
+fn self_heal_missing_known_good_errors() {
+    let _lock = guard();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("nope.known_good");
+    let artifact = dir.path().join("x.bin");
+    std::fs::write(&artifact, b"x").unwrap();
+    let err = run_self_heal(SelfHealConfig {
+        known_good_path: missing,
+        artifact_path: Some(artifact),
+        expected_digest: Some(1),
+        config_path: None,
+        expected_config_digest: None,
+        reexec_after_image_restore: false,
+        restart_budget: 1,
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("known-good"));
+}
+
+#[test]
+fn self_heal_records_unit_names_in_history_on_mismatch_check() {
+    let _lock = guard();
+    clear_fault_history();
+    let dir = tempfile::tempdir().unwrap();
+    let (artifact, good) = write_pair(dir.path(), "hist.bin", b"H-GOOD", Some(b"H-BAD"));
+    let _ = run_self_checks(SelfCheckConfig {
+        known_good_path: good,
+        artifact_path: Some(artifact),
+        expected_digest: Some(fnv1a64(b"H-GOOD")),
+        config_path: None,
+        expected_config_digest: None,
+        require_nominal_mode: false,
+    })
+    .unwrap();
+    assert!(
+        fault_history()
+            .iter()
+            .any(|r| r.unit == SELF_IMAGE_UNIT || r.unit == SELF_CONFIG_UNIT)
+    );
 }

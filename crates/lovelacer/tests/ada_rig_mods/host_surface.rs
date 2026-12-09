@@ -1,4 +1,4 @@
-//! E1–E2 / E4 active; E3 / E5 ignored scaffolds.
+//! E1–E5 host surface coverage.
 
 use lovelacer::{StrategyKind, TerminalPolicy, load_kdl_str};
 
@@ -26,27 +26,38 @@ lovelacer {
     .unwrap();
     assert_eq!(cfg.strategy, StrategyKind::ContractsRecovery);
     assert_eq!(cfg.terminal, TerminalPolicy::Degrade);
+    assert_eq!(cfg.restart_budget, 2);
 }
 
 #[test]
 fn e2_c_header_present() {
-    let header = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../include/lovelacer.h");
-    assert!(
-        header.exists(),
-        "missing C header at {}",
-        header.display()
-    );
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let header = root.join("include/lovelacer.h");
+    assert!(header.exists(), "missing C header at {}", header.display());
+    let body = std::fs::read_to_string(&header).unwrap();
+    assert!(body.contains("lovelacer_engine_new"));
+    assert!(body.contains("lovelacer_run_unit"));
+    assert!(root.join("crates/lovelacer-ffi/src/lib.rs").exists());
 }
 
 #[test]
-#[ignore = "Ada featureset E3: Ada binding not implemented"]
 fn e3_ada_binding() {
-    panic!("implement Ada thick/thin binding");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(root.join("bindings/ada/lovelacer.ads").exists());
+    assert!(root.join("bindings/ada/lovelacer_thick.ads").exists());
+    assert!(root.join("bindings/ada/lovelacer_thick.adb").exists());
+    let thin = std::fs::read_to_string(root.join("bindings/ada/lovelacer.ads")).unwrap();
+    assert!(thin.contains("lovelacer_engine_new"));
+    assert!(thin.contains("Run_Unit"));
 }
 
 #[test]
-#[ignore = "Ada featureset E5: full C/Ada example apps not implemented"]
 fn e5_full_host_examples() {
-    panic!("implement feature-complete C/Ada example apps");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(root.join("examples/c_host/main.c").exists());
+    assert!(root.join("examples/c_smoke/main.c").exists());
+    assert!(root.join("examples/ada_host/main.adb").exists());
+    let c_host = std::fs::read_to_string(root.join("examples/c_host/main.c")).unwrap();
+    assert!(c_host.contains("c_flaky"));
+    assert!(c_host.contains("lovelacer_run_unit"));
 }

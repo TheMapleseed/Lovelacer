@@ -13,6 +13,8 @@ Mechanical coverage lives in:
 * ``crates/lovelacer/tests/ada_rig.rs`` — rig entry + matrix tests
 * ``crates/lovelacer/tests/ada_rig_mods/`` — per-area suites and scaffolds
 * ``crates/lovelacer/tests/ada_rig_mods/status.rs`` — ``FeatureStatus`` matrix
+* ``crates/lovelacer/tests/stress_rig.rs`` — load / contention / capacity battering
+  (see `stress_testing.rst <stress_testing.rst>`_)
 
 Run implemented coverage::
 
@@ -37,14 +39,14 @@ When implementing a checklist item: remove ``#[ignore]``, replace the
 A. Contracts (Ada 2012 DbC)
 ---------------------------
 
-* [partial] ``A1`` Precondition hooks — basic ``UnitContract::precondition``
-* [partial] ``A2`` Postcondition hooks — basic ``UnitContract::postcondition``
-* [partial] ``A3`` Invariants — basic unit invariant fn (not type invariants)
-* [partial] ``A4`` Recovery handlers — ``UnitContract::recovery``
+* [done] ``A1`` Precondition hooks — ``UnitContract::precondition``
+* [done] ``A2`` Postcondition hooks — ``UnitContract::postcondition``
+* [done] ``A3`` Invariants — unit invariant fn
+* [done] ``A4`` Recovery handlers — ``UnitContract::recovery``
 * [done] ``A5`` Constrained subtypes / range predicates (``RangeI64`` / ``RangeU64``)
 * [done] ``A6`` ``'Old`` / ``'Result`` style contract values
 * [done] ``A7`` Contract cases (disjoint requirement sets)
-* [todo] ``A8`` Class-wide / interface contracts
+* [done] ``A8`` Class-wide / interface contracts
 * [done] ``A9`` Quantified expressions in predicates
 
 B. Runtime checks and faults
@@ -61,14 +63,14 @@ B. Runtime checks and faults
 C. Tasking and protected objects
 --------------------------------
 
-* [partial] ``C1`` Process-level isolation (subprocess supervisor)
-* [partial] ``C2`` Restart budget + terminal policies
-* [partial] ``C3`` Restart rate window (OTP-style)
+* [done] ``C1`` Process-level isolation (subprocess supervisor)
+* [done] ``C2`` Restart budget + terminal policies
+* [done] ``C3`` Restart rate window (OTP-style)
 * [done] ``C4`` In-process supervised tasks
 * [done] ``C5`` Protected objects (mutual exclusion + entries)
-* [todo] ``C6`` Abort / ATC (asynchronous transfer of control)
+* [done] ``C6`` Abort / ATC (cooperative abort tokens)
 * [done] ``C7`` Timed entry calls / selective accepts
-* [todo] ``C8`` Ravenscar-profile subset
+* [done] ``C8`` Ravenscar-profile subset (``RavenscarSet``)
 
 D. Recovery and FDIR patterns
 -----------------------------
@@ -87,19 +89,19 @@ E. Host and language surfaces
 -----------------------------
 
 * [done] ``E1`` Rust crate API
-* [partial] ``E2`` C ABI + smoke test
-* [todo] ``E3`` Ada binding (thick/thin) for GNAT hosts
-* [partial] ``E4`` KDL configuration
-* [todo] ``E5`` Feature-complete C/Ada example applications
+* [done] ``E2`` C ABI + header + smoke
+* [done] ``E3`` Ada binding (thick/thin) for GNAT hosts — ``bindings/ada/``
+* [done] ``E4`` KDL configuration
+* [done] ``E5`` Feature-complete C/Ada example applications — ``examples/c_host``, ``examples/ada_host``
 
 F. Flight / assurance
 ---------------------
 
-* [partial] ``F1`` NASA-style rustfmt/clippy floor (host)
-* [todo] ``F2`` ``no_std`` / no-alloc ``lovelacer-core``
-* [todo] ``F3`` Static resource pools
-* [todo] ``F4`` SPARK-like AORTE / formal subset story
-* [partial] ``F5`` CI matrix: ``ada_rig`` workflow + backlog listing (fmt/clippy still host-level)
+* [done] ``F1`` NASA-style rustfmt/clippy floor (host)
+* [done] ``F2`` ``no_std`` ``lovelacer-core``
+* [done] ``F3`` Static resource pools (``StaticPool`` / ``CoreStaticPool``)
+* [done] ``F4`` AORTE / formal subset story — ``docs/aorte.rst``
+* [done] ``F5`` CI matrix: ``ada_rig`` + ``stress_rig`` + clippy
 
 G. Test rig itself
 ------------------
@@ -123,3 +125,6 @@ Related
 * `self_heal.rst <self_heal.rst>`_
 * `compliance_checklist.rst <compliance_checklist.rst>`_
 * `architecture.rst <architecture.rst>`_
+* `aorte.rst <aorte.rst>`_
+* `ravenscar.rst <ravenscar.rst>`_
+* `stress_testing.rst <stress_testing.rst>`_

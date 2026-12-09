@@ -6,7 +6,9 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![deny(missing_docs)]
 
+mod atc;
 mod checkpoint_registry;
+mod class_contracts;
 mod cleanup;
 mod config;
 mod constrained;
@@ -22,17 +24,28 @@ mod health;
 mod integrity;
 mod mode;
 mod n_version;
+mod pool;
 mod protected;
 mod quantified;
+mod ravenscar;
 mod recovery_block;
+mod self_check;
 mod self_heal;
 mod strategy;
 mod supervised_task;
 mod unit;
 
+pub use atc::{
+    AbortToken, AbortTokenParams, AtcRunParams, AtcRunReport, run_until_abort_or_done,
+};
 pub use checkpoint_registry::{
     CheckpointHooks, CheckpointHooksParams, RestoreFn, SnapshotFn, clear_checkpoints,
     register_checkpoint_hooks, restore_checkpoint, take_checkpoint,
+};
+pub use class_contracts::{
+    ClassContract, ClassContractParams, ClassContractPhase, ClassPredicate, MAX_CLASS_CONTRACTS,
+    MAX_CLASS_MEMBERS, bind_unit_to_class, classes_for_unit, clear_class_contracts,
+    eval_class_contracts, get_class_contract, register_class_contract,
 };
 pub use cleanup::ScopeGuard;
 pub use config::{EngineConfig, StrategyKind, TerminalPolicy, load_kdl, load_kdl_str};
@@ -71,16 +84,22 @@ pub use n_version::{
     MAX_N_VERSIONS, NVersionParams, NVersionPolicy, NVersionReport, NVersionSet, VersionBody,
     run_n_version,
 };
+pub use pool::StaticPool;
 pub use protected::{
     EntryCallParams, MAX_ENTRY_WAIT_ITERS, ProtectedObject, ProtectedObjectParams, TimedEntryParams,
 };
 pub use quantified::{MAX_QUANTIFIED_LEN, QuantifiedParams, exists, for_all};
+pub use ravenscar::{
+    MAX_RAVENSCAR_TASKS, RavenscarProfile, RavenscarSet, RavenscarSetParams, RavenscarTask,
+};
 pub use recovery_block::{
     AcceptanceTest, MAX_RECOVERY_ALTERNATES, RecoveryBlock, RecoveryBlockParams,
     RecoveryBlockReport, RecoveryBody, run_recovery_block,
 };
-pub use supervised_task::{
-    MAX_TASK_RESTARTS, SupervisedTaskParams, SupervisedTaskReport, TaskBody, run_supervised_task,
+pub use self_check::{
+    SelfCheckConfig, SelfCheckFinding, SelfCheckReport, clear_self_health_monitors,
+    install_self_health_monitors, path_matches_digest, reset_and_self_check, run_self_checks,
+    seal_bytes, sweep_self_health,
 };
 pub use self_heal::{
     ENV_KNOWN_GOOD, ENV_SELF_HEAL_REEXEC, SELF_CONFIG_UNIT, SELF_IMAGE_UNIT, SelfHealConfig,
@@ -89,6 +108,9 @@ pub use self_heal::{
 pub use strategy::{
     BinaryIntegrity, CheckpointRollback, ContractsRecovery, FaultEvent, HealContext, HealStrategy,
     StrategyOutcome, StrategyRegistry, SubprocessSupervisor,
+};
+pub use supervised_task::{
+    MAX_TASK_RESTARTS, SupervisedTaskParams, SupervisedTaskReport, TaskBody, run_supervised_task,
 };
 pub use unit::{
     CUnitFn, CUnitRegistration, RegisteredUnit, RustUnitRegistration, UnitFn, UnitId, UnitRegistry,

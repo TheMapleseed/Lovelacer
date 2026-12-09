@@ -132,6 +132,8 @@ fn integrity_engine(budget: u32) -> Result<Engine> {
         restart_window_max: 0,
         worker_exe: None,
         self_heal_known_good: None,
+        self_heal_artifact: None,
+        self_heal_config: None,
         self_heal_reexec: false,
     })
 }

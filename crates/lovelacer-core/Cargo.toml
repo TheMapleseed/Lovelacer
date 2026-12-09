@@ -1,0 +1,21 @@
+[package]
+name = "lovelacer-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "no_std core types for Lovelacer (fault kinds, ranges, modes, pools)"
+readme = false
+
+[features]
+default = []
+alloc = []
+
+[lib]
+name = "lovelacer_core"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

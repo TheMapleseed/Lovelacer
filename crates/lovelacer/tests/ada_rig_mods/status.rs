@@ -82,22 +82,22 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::A1,
         title: "precondition hooks",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A2,
         title: "postcondition hooks",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A3,
         title: "invariants",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A4,
         title: "recovery handlers",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A5,
@@ -117,7 +117,7 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::A8,
         title: "class-wide contracts",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::A9,
@@ -162,17 +162,17 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::C1,
         title: "subprocess isolation",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C2,
         title: "restart budget + terminals",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C3,
         title: "restart rate window",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C4,
@@ -187,7 +187,7 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::C6,
         title: "abort / ATC",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::C7,
@@ -197,7 +197,7 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::C8,
         title: "Ravenscar subset",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::D1,
@@ -252,47 +252,47 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     FeatureRow {
         id: FeatureId::E2,
         title: "C ABI + smoke",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::E3,
         title: "Ada binding",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::E4,
         title: "KDL configuration",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::E5,
         title: "full C/Ada example apps",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::F1,
         title: "NASA-style host lint floor",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::F2,
         title: "no_std lovelacer-core",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::F3,
         title: "static resource pools",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::F4,
         title: "formal / AORTE story",
-        status: FeatureStatus::Todo,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::F5,
         title: "CI ada_rig + backlog report",
-        status: FeatureStatus::Partial,
+        status: FeatureStatus::Done,
     },
     FeatureRow {
         id: FeatureId::G1,
@@ -367,7 +367,7 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     CoverageLink {
         id: FeatureId::A8,
         test_path: "contracts::a8_class_wide_contracts",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::A9,
@@ -437,7 +437,7 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     CoverageLink {
         id: FeatureId::C6,
         test_path: "tasking::c6_abort_atc",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::C7,
@@ -447,7 +447,7 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     CoverageLink {
         id: FeatureId::C8,
         test_path: "tasking::c8_ravenscar_subset",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::D1,
@@ -507,7 +507,7 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     CoverageLink {
         id: FeatureId::E3,
         test_path: "host_surface::e3_ada_binding",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::E4,
@@ -517,7 +517,7 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     CoverageLink {
         id: FeatureId::E5,
         test_path: "host_surface::e5_full_host_examples",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::F1,
@@ -527,17 +527,17 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     CoverageLink {
         id: FeatureId::F2,
         test_path: "assurance::f2_no_std_core",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::F3,
         test_path: "assurance::f3_static_pools",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::F4,
         test_path: "assurance::f4_formal_subset",
-        ignored: true,
+        ignored: false,
     },
     CoverageLink {
         id: FeatureId::F5,
