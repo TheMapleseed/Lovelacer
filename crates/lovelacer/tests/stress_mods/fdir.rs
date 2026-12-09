@@ -18,7 +18,9 @@ fn stress_fault_history_ring_wraps() {
     clear_fault_history();
 
     let mut i = 0u32;
-    let total = (FAULT_HISTORY_CAPACITY as u32).saturating_mul(3).saturating_add(7);
+    let total = (FAULT_HISTORY_CAPACITY as u32)
+        .saturating_mul(3)
+        .saturating_add(7);
     while i < total {
         let fault = Fault::new(FaultKind::Reported, format!("wrap-{i}"));
         record_fault(RecordFaultParams {
@@ -152,11 +154,7 @@ fn stress_health_monitor_capacity_and_sweep() {
     while index < MAX_HEALTH_MONITORS {
         let name = format!("stress_hm_{index}");
         let check = if index % 4 == 0 { bad } else { ok };
-        register_health_monitor(HealthMonitor::new(HealthMonitorParams {
-            name,
-            check,
-        }))
-        .unwrap();
+        register_health_monitor(HealthMonitor::new(HealthMonitorParams { name, check })).unwrap();
         index = index.saturating_add(1);
     }
     assert!(
@@ -171,10 +169,7 @@ fn stress_health_monitor_capacity_and_sweep() {
     while sweep < 32 {
         clear_fault_history();
         let report = run_health_monitors();
-        assert_eq!(
-            report.passed + report.failed,
-            MAX_HEALTH_MONITORS as u32
-        );
+        assert_eq!(report.passed + report.failed, MAX_HEALTH_MONITORS as u32);
         assert!(report.failed >= 1);
         assert_eq!(fault_history_len(), report.failed as usize);
         sweep = sweep.saturating_add(1);

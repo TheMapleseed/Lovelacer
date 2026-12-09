@@ -119,10 +119,7 @@ pub fn eval_contract_cases(set: &ContractCaseSet) -> Result<ContractCaseReport> 
     }
 
     if matched.is_none() && set.require_case {
-        let fault = Fault::program_error(format!(
-            "contract cases '{}': no case matched",
-            set.name
-        ));
+        let fault = Fault::program_error(format!("contract cases '{}': no case matched", set.name));
         record_fault(RecordFaultParams {
             unit: set.name.as_str(),
             fault: &fault,

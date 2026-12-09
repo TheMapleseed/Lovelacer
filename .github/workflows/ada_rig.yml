@@ -6,28 +6,46 @@ on:
   pull_request:
 
 jobs:
-  ada-featureset:
+  gate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Ada featureset rig (active)
+        with:
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Workspace tests
+        run: cargo test --workspace
+
+      - name: Ada featureset rig
         run: cargo test -p lovelacer --test ada_rig
+
       - name: Featureset summary
         run: cargo test -p lovelacer --test ada_rig print_featureset_summary -- --nocapture
+
       - name: Coverage report
         run: cargo test -p lovelacer --test ada_rig g4_checklist_to_test_coverage_report -- --nocapture
+
       - name: Self-heal + self-checks
         run: cargo test -p lovelacer --test self_heal -- --nocapture
+
       - name: Stress battery
         run: cargo test -p lovelacer --test stress_rig -- --nocapture
-      - name: Full crate tests
-        run: cargo test -p lovelacer
-      - name: Clippy (deny warnings)
-        run: cargo clippy -p lovelacer --all-targets -- -D warnings
+
+      - name: Build C FFI library
+        run: cargo build -p lovelacer-ffi
+
+      - name: C smoke example
+        run: sh examples/c_smoke/run.sh
+
+      - name: C host example
+        run: bash examples/c_host/run.sh
+
       - name: List backlog scaffolds
         run: cargo test -p lovelacer --test ada_rig -- --list | tee /tmp/ada_rig_list.txt
-      - name: Backlog count
-        run: |
-          ignored="$(rg -c '#[ignore]' crates/lovelacer/tests/ada_rig_mods crates/lovelacer/tests/ada_rig.rs || true)"
-          echo "ignored_scaffold_attrs=${ignored}"

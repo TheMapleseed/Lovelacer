@@ -7,6 +7,9 @@
  *   3. lovelacer_engine_new(...) or lovelacer_engine_from_kdl(...)
  *   4. lovelacer_run_unit(...)
  *   5. lovelacer_engine_free(...)
+ *
+ * Userdata passed to lovelacer_unit_fn must remain valid for the lifetime of
+ * every invocation (supervisor + worker re-entry).
  */
 #ifndef LOVELACER_H
 #define LOVELACER_H
@@ -34,13 +37,45 @@ extern "C" {
 #define LOVELACER_TERMINAL_RETURN_ERROR  1
 #define LOVELACER_TERMINAL_DEGRADE       2
 
+#define LOVELACER_MODE_NOMINAL   0
+#define LOVELACER_MODE_DEGRADED  1
+#define LOVELACER_MODE_SAFE      2
+
 typedef struct LovelacerConfig {
     int strategy;
     uint32_t restart_budget;
     int terminal;
     uint32_t backoff_ms;
     int in_process;
+    uint32_t hang_timeout_ms; /* 0 => disabled (wait until exit) */
+    uint32_t kill_grace_ms;   /* SIGTERM→SIGKILL grace after hang */
 } LovelacerConfig;
+
+/** Extended self-heal parameters (nullable paths may be NULL). */
+typedef struct LovelacerSelfHealParams {
+    const char *known_good_path; /* required */
+    const char *artifact_path;   /* optional; default current exe */
+    const char *config_path;     /* optional */
+    int reexec;                  /* non-zero => re-exec after image restore */
+    uint32_t restart_budget;     /* 0 => use default 3 */
+} LovelacerSelfHealParams;
+
+/** Self-check input (nullable paths may be NULL). */
+typedef struct LovelacerSelfCheckParams {
+    const char *known_good_path; /* required */
+    const char *artifact_path;   /* optional */
+    const char *config_path;     /* optional */
+    int require_nominal;         /* non-zero => require Nominal mode */
+} LovelacerSelfCheckParams;
+
+/** Compact self-check report for C hosts. */
+typedef struct LovelacerSelfCheckReport {
+    int all_ok;
+    int known_good_ok;
+    int image_ok;
+    int config_ok; /* 1 if skipped or passed */
+    int mode_ok;
+} LovelacerSelfCheckReport;
 
 typedef int (*lovelacer_unit_fn)(void *userdata);
 
@@ -62,6 +97,29 @@ int lovelacer_run_unit(void *engine, const char *name, uint32_t *restarts_out);
  * Non-zero reexec requests process replacement after a restore.
  */
 int lovelacer_self_heal(const char *known_good_path, int reexec);
+
+/** Extended self-heal with optional artifact/config paths. */
+int lovelacer_self_heal_ex(const LovelacerSelfHealParams *params);
+
+/** Run healer self-checks; writes a compact report when out is non-NULL. */
+int lovelacer_self_check(
+    const LovelacerSelfCheckParams *params,
+    LovelacerSelfCheckReport *out);
+
+/** Current system mode: LOVELACER_MODE_*. */
+int lovelacer_current_mode(void);
+
+/**
+ * Request a mode transition (LOVELACER_MODE_*).
+ * Non-zero allow_upgrade permits upgrades toward Nominal.
+ */
+int lovelacer_request_mode(int mode, int allow_upgrade);
+
+/** Reset system mode to Nominal. */
+void lovelacer_reset_mode(void);
+
+/** Non-zero when the last self-heal restore rewrote the image. */
+int lovelacer_image_was_restored(void);
 
 #ifdef __cplusplus
 }

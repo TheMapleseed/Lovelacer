@@ -174,11 +174,7 @@ fn d5_recovery_blocks() {
     let report = run_recovery_block(&block).unwrap();
     assert_eq!(report.accepted_index, 1);
     assert_eq!(report.attempts, 2);
-    assert!(
-        fault_history()
-            .iter()
-            .any(|record| record.unit == "rig_d5")
-    );
+    assert!(fault_history().iter().any(|record| record.unit == "rig_d5"));
 }
 
 #[test]

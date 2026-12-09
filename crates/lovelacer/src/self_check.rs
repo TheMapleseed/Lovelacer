@@ -262,9 +262,7 @@ fn monitor_cfg() -> &'static Mutex<Option<SelfCheckConfig>> {
 }
 
 fn set_monitor_cfg(cfg: SelfCheckConfig) {
-    *monitor_cfg()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(cfg);
+    *monitor_cfg().lock().unwrap_or_else(|p| p.into_inner()) = Some(cfg);
 }
 
 fn clear_monitor_cfg() {

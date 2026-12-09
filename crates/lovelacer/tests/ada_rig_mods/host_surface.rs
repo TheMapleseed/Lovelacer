@@ -1,4 +1,4 @@
-//! E1–E5 host surface coverage.
+//! E1–E5 host surface coverage (Rust + C only).
 
 use lovelacer::{StrategyKind, TerminalPolicy, load_kdl_str};
 
@@ -41,22 +41,38 @@ fn e2_c_header_present() {
 }
 
 #[test]
-fn e3_ada_binding() {
+fn e3_c_abi_extended_surface() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(root.join("bindings/ada/lovelacer.ads").exists());
-    assert!(root.join("bindings/ada/lovelacer_thick.ads").exists());
-    assert!(root.join("bindings/ada/lovelacer_thick.adb").exists());
-    let thin = std::fs::read_to_string(root.join("bindings/ada/lovelacer.ads")).unwrap();
-    assert!(thin.contains("lovelacer_engine_new"));
-    assert!(thin.contains("Run_Unit"));
+    let header = std::fs::read_to_string(root.join("include/lovelacer.h")).unwrap();
+    for symbol in [
+        "lovelacer_self_heal",
+        "lovelacer_self_heal_ex",
+        "lovelacer_self_check",
+        "lovelacer_current_mode",
+        "lovelacer_request_mode",
+        "lovelacer_reset_mode",
+        "lovelacer_image_was_restored",
+    ] {
+        assert!(header.contains(symbol), "C header missing symbol {symbol}");
+    }
+    let ffi = std::fs::read_to_string(root.join("crates/lovelacer-ffi/src/lib.rs")).unwrap();
+    assert!(ffi.contains("lovelacer_self_heal_ex"));
+    assert!(ffi.contains("lovelacer_request_mode"));
 }
 
 #[test]
-fn e5_full_host_examples() {
+fn e5_c_host_examples() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(root.join("examples/c_host/main.c").exists());
     assert!(root.join("examples/c_smoke/main.c").exists());
-    assert!(root.join("examples/ada_host/main.adb").exists());
+    assert!(
+        !root.join("examples/ada_host").exists(),
+        "Ada host example must not ship; Lovelacer is Rust + C only"
+    );
+    assert!(
+        !root.join("bindings").exists(),
+        "language bindings tree must not ship; use include/lovelacer.h + lovelacer-ffi"
+    );
     let c_host = std::fs::read_to_string(root.join("examples/c_host/main.c")).unwrap();
     assert!(c_host.contains("c_flaky"));
     assert!(c_host.contains("lovelacer_run_unit"));

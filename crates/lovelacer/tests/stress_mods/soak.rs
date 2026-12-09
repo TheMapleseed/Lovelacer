@@ -4,8 +4,8 @@ use lovelacer::{
     Engine, EntryCallParams, ProtectedObject, ProtectedObjectParams, RunOutcome, TerminalPolicy,
     clear_fault_history, fault_history_len, register_unit,
 };
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 

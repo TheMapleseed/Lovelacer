@@ -38,10 +38,12 @@ All four heal strategies        Yes (implemented + tested)
 Subprocess crash tests          Yes (fixture binary)
 C ABI smoke                     Yes (``examples/c_smoke`` + FFI unit tests)
 Restart window / multi-unit     Yes
-No heap on flight paths         **Deferred** — host layer uses ``String`` /
-                                maps; future ``lovelacer-core`` flight crate
+No heap on flight paths         **Partial** — ``lovelacer-core`` is ``no_std``
+                                vocabulary; host supervisor still uses heap
 Audited ``unsafe`` only in FFI  Yes (subprocess FD + C ABI)
 ``process::exit`` in workers    Waived with ``clippy::exit`` allow + docs
+Self-heal + self-check          Yes (on-disk; see ``self_heal.rst``)
+Stress / soak batteries         Yes (``stress_rig``; soak via ``--ignored``)
 =============================== ===========================================
 
 Enforced today

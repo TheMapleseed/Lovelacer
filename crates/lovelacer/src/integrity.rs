@@ -151,7 +151,28 @@ pub fn restore_from_known_good() -> Result<()> {
             "known_good_path must differ from artifact_path".into(),
         ));
     }
-    fs::copy(good, &artifact).map_err(Error::Io)?;
+    // Replace via temp+rename so platforms that reject in-place writes to a
+    // mapped executable (ETXTBSY) can still restore on-disk images.
+    let mut tmp = artifact.clone();
+    let mut tmp_name = tmp
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_else(|| "lovelacer_restore".into());
+    tmp_name.push(".restore_tmp");
+    tmp.set_file_name(tmp_name);
+    fs::copy(good, &tmp).map_err(Error::Io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(good)
+            .map(|m| m.permissions().mode())
+            .unwrap_or(0o755);
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+    }
+    if let Err(err) = fs::rename(&tmp, &artifact) {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::Io(err));
+    }
     LAST_RESTORE.store(true, Ordering::SeqCst);
     // Refresh expected digest to the restored image.
     let digest = digest_file(&artifact)?;

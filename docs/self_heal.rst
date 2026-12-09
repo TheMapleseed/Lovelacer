@@ -18,7 +18,14 @@ Bootstrap model
      ``*.known_good`` sibling when present)
 
 3. If the image was restored, optional **re-exec** loads the healed bytes
-   (``reexec_after_restore`` / ``LOVELACER_SELF_HEAL_REEXEC``).
+   (``reexec_after_restore`` / ``LOVELACER_SELF_HEAL_REEXEC``). Coverage:
+   ``lovelacer_self_heal_reexec_fixture`` +
+   ``self_heal_reexec_loads_restored_image`` (corrupt on-disk image → restore →
+   ``exec`` → second entry prints ``reexec-ok``).
+
+   On macOS, re-exec refreshes an ad-hoc code signature
+   (``codesign --force -s -``) so Gatekeeper/AMFI will load the restored
+   image. Restores use temp+rename to avoid ``ETXTBSY`` on mapped executables.
 
 Self-checks
 -----------

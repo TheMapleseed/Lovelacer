@@ -14,6 +14,7 @@ inventory.workspace = true
 kdl.workspace = true
 thiserror.workspace = true
 libc.workspace = true
+lovelacer-core = { workspace = true }
 lovelacer-macros = { workspace = true, optional = true }
 
 [features]
@@ -22,7 +23,6 @@ macros = ["dep:lovelacer-macros"]
 
 [dev-dependencies]
 tempfile = "3"
-lovelacer-core = { workspace = true }
 
 [lib]
 name = "lovelacer"
@@ -31,6 +31,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "lovelacer_subprocess_fixture"
 path = "src/bin/subprocess_fixture.rs"
+
+[[bin]]
+name = "lovelacer_self_heal_reexec_fixture"
+path = "src/bin/self_heal_reexec_fixture.rs"
 
 [lints]
 workspace = true

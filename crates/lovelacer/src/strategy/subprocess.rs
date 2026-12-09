@@ -8,21 +8,28 @@ use crate::unit::{self, take_reported};
 use crate::{WORKER_ENV, WORKER_IPC_FD_ENV};
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-/// Subprocess supervisor — Ada-style isolation by default.
+/// Bound on hang-poll loop iterations (Power of 10 Rule 2).
+const MAX_HANG_POLL_ITERS: u32 = 1_000_000;
+/// Sleep between `try_wait` polls while a hang timeout is active.
+const HANG_POLL_SLICE: Duration = Duration::from_millis(10);
+
+/// Subprocess supervisor — process isolation with optional hang kill.
 #[derive(Debug, Clone)]
 pub struct SubprocessSupervisor {
     /// When true, run the unit in-process (tests / constrained hosts).
     /// Default is `false` (real subprocess isolation).
     pub in_process: bool,
-    /// Kill grace period reserved for future SIGTERM→SIGKILL escalation.
+    /// After hang timeout, wait this long after soft-kill before hard-kill.
     pub kill_grace: Duration,
+    /// Max wall time for a worker; [`Duration::ZERO`] waits until exit.
+    pub hang_timeout: Duration,
     /// Optional worker executable (defaults to current exe).
     pub worker_exe: Option<PathBuf>,
 }
@@ -33,6 +40,7 @@ impl SubprocessSupervisor {
         Self {
             in_process: false,
             kill_grace: Duration::from_millis(200),
+            hang_timeout: Duration::ZERO,
             worker_exe: None,
         }
     }
@@ -42,6 +50,7 @@ impl SubprocessSupervisor {
         Self {
             in_process: true,
             kill_grace: Duration::from_millis(200),
+            hang_timeout: Duration::ZERO,
             worker_exe: None,
         }
     }
@@ -66,8 +75,12 @@ impl HealStrategy for SubprocessSupervisor {
         if self.in_process {
             run_in_process(ctx.unit.as_str())
         } else {
-            let _ = self.kill_grace;
-            run_in_subprocess(ctx.unit.as_str(), self.worker_exe.as_ref())
+            run_in_subprocess(RunSubprocessParams {
+                unit: ctx.unit.as_str(),
+                worker_exe: self.worker_exe.as_ref(),
+                hang_timeout: self.hang_timeout,
+                kill_grace: self.kill_grace,
+            })
         }
     }
 
@@ -81,8 +94,21 @@ impl HealStrategy for SubprocessSupervisor {
     }
 }
 
-fn run_in_subprocess(unit: &str, worker_exe: Option<&PathBuf>) -> Result<StrategyOutcome> {
-    let exe = match worker_exe {
+/// Parameters for [`run_in_subprocess`].
+struct RunSubprocessParams<'a> {
+    unit: &'a str,
+    worker_exe: Option<&'a PathBuf>,
+    hang_timeout: Duration,
+    kill_grace: Duration,
+}
+
+enum WaitOutcome {
+    Exited(ExitStatus),
+    Hung,
+}
+
+fn run_in_subprocess(params: RunSubprocessParams<'_>) -> Result<StrategyOutcome> {
+    let exe = match params.worker_exe {
         Some(path) => path.clone(),
         None => std::env::current_exe().map_err(Error::Io)?,
     };
@@ -94,7 +120,7 @@ fn run_in_subprocess(unit: &str, worker_exe: Option<&PathBuf>) -> Result<Strateg
         clear_cloexec(writer_fd)?;
 
         let mut child = Command::new(&exe)
-            .env(WORKER_ENV, unit)
+            .env(WORKER_ENV, params.unit)
             .env(WORKER_IPC_FD_ENV, writer_fd.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -105,24 +131,124 @@ fn run_in_subprocess(unit: &str, worker_exe: Option<&PathBuf>) -> Result<Strateg
         // Parent closes writer so EOF is visible when the child exits.
         drop(writer);
 
+        let wait = wait_child_with_hang_policy(
+            &mut child,
+            HangWaitParams {
+                hang_timeout: params.hang_timeout,
+                kill_grace: params.kill_grace,
+            },
+        )?;
         let mut reader_file = std::fs::File::from(reader);
         let fault_msg = read_length_prefixed(&mut reader_file).ok().flatten();
-        let status = child.wait().map_err(Error::Io)?;
-        map_exit_status(status, fault_msg)
+        match wait {
+            WaitOutcome::Hung => Ok(StrategyOutcome::Faulted(Fault::hang(format!(
+                "worker hung after {}ms; force-killed",
+                params.hang_timeout.as_millis()
+            )))),
+            WaitOutcome::Exited(status) => map_exit_status(status, fault_msg),
+        }
     }
 
     #[cfg(not(unix))]
     {
         let mut child = Command::new(&exe)
-            .env(WORKER_ENV, unit)
+            .env(WORKER_ENV, params.unit)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(Error::Io)?;
-        let status = child.wait().map_err(Error::Io)?;
-        map_exit_status(status, None)
+        let wait = wait_child_with_hang_policy(
+            &mut child,
+            HangWaitParams {
+                hang_timeout: params.hang_timeout,
+                kill_grace: params.kill_grace,
+            },
+        )?;
+        match wait {
+            WaitOutcome::Hung => Ok(StrategyOutcome::Faulted(Fault::hang(format!(
+                "worker hung after {}ms; force-killed",
+                params.hang_timeout.as_millis()
+            )))),
+            WaitOutcome::Exited(status) => map_exit_status(status, None),
+        }
     }
+}
+
+/// Parameters for [`wait_child_with_hang_policy`].
+struct HangWaitParams {
+    hang_timeout: Duration,
+    kill_grace: Duration,
+}
+
+fn wait_child_with_hang_policy(child: &mut Child, params: HangWaitParams) -> Result<WaitOutcome> {
+    if params.hang_timeout.is_zero() {
+        let status = child.wait().map_err(Error::Io)?;
+        return Ok(WaitOutcome::Exited(status));
+    }
+
+    let deadline = Instant::now() + params.hang_timeout;
+    let mut iters = 0u32;
+    while iters < MAX_HANG_POLL_ITERS {
+        iters = iters.saturating_add(1);
+        if let Some(status) = child.try_wait().map_err(Error::Io)? {
+            return Ok(WaitOutcome::Exited(status));
+        }
+        if Instant::now() >= deadline {
+            force_kill_child(child, params.kill_grace)?;
+            return Ok(WaitOutcome::Hung);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let slice = if remaining < HANG_POLL_SLICE {
+            remaining
+        } else {
+            HANG_POLL_SLICE
+        };
+        if !slice.is_zero() {
+            thread::sleep(slice);
+        }
+    }
+    force_kill_child(child, params.kill_grace)?;
+    Ok(WaitOutcome::Hung)
+}
+
+fn force_kill_child(child: &mut Child, kill_grace: Duration) -> Result<()> {
+    #[cfg(unix)]
+    {
+        terminate_unix(child, kill_grace)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = kill_grace;
+        let _ = child.kill();
+        let _ = child.wait();
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn terminate_unix(child: &mut Child, kill_grace: Duration) -> Result<()> {
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: pid belongs to a Child we still own; SIGTERM requests cooperative exit.
+    let _ = unsafe { libc::kill(pid, libc::SIGTERM) };
+
+    let grace_deadline = Instant::now() + kill_grace;
+    let mut grace_iters = 0u32;
+    while grace_iters < MAX_HANG_POLL_ITERS {
+        grace_iters = grace_iters.saturating_add(1);
+        if let Some(_status) = child.try_wait().map_err(Error::Io)? {
+            return Ok(());
+        }
+        if Instant::now() >= grace_deadline {
+            break;
+        }
+        thread::sleep(HANG_POLL_SLICE);
+    }
+
+    // SAFETY: escalate to SIGKILL after grace; Child still owned by caller.
+    let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
+    let _ = child.wait();
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -156,10 +282,7 @@ fn clear_cloexec(fd: i32) -> Result<()> {
     Ok(())
 }
 
-fn map_exit_status(
-    status: std::process::ExitStatus,
-    fault_msg: Option<String>,
-) -> Result<StrategyOutcome> {
+fn map_exit_status(status: ExitStatus, fault_msg: Option<String>) -> Result<StrategyOutcome> {
     if status.success() {
         return Ok(StrategyOutcome::Success);
     }

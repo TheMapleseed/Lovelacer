@@ -35,9 +35,7 @@ mod strategy;
 mod supervised_task;
 mod unit;
 
-pub use atc::{
-    AbortToken, AbortTokenParams, AtcRunParams, AtcRunReport, run_until_abort_or_done,
-};
+pub use atc::{AbortToken, AbortTokenParams, AtcRunParams, AtcRunReport, run_until_abort_or_done};
 pub use checkpoint_registry::{
     CheckpointHooks, CheckpointHooksParams, RestoreFn, SnapshotFn, clear_checkpoints,
     register_checkpoint_hooks, restore_checkpoint, take_checkpoint,
@@ -115,6 +113,12 @@ pub use supervised_task::{
 pub use unit::{
     CUnitFn, CUnitRegistration, RegisteredUnit, RustUnitRegistration, UnitFn, UnitId, UnitRegistry,
     discover_units, register_c_unit, register_unit, try_run_as_worker,
+};
+
+/// Freestanding ``no_std`` vocabulary shared with flight hosts.
+pub use lovelacer_core::{
+    CoreFaultKind, CoreRangeI64, CoreRangeI64Params, CoreRangeU64, CoreRangeU64Params,
+    CoreStaticPool, CoreSystemMode, is_ada_predefined,
 };
 
 #[cfg(feature = "macros")]

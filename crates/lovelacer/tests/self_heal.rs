@@ -42,7 +42,12 @@ fn self_heal_restores_corrupted_image() {
     clear_restore_flag();
 
     let dir = tempfile::tempdir().unwrap();
-    let (artifact, good) = write_pair(dir.path(), "self_image.bin", b"LOVELACER-GOOD", Some(b"CORRUPTED!!!!"));
+    let (artifact, good) = write_pair(
+        dir.path(),
+        "self_image.bin",
+        b"LOVELACER-GOOD",
+        Some(b"CORRUPTED!!!!"),
+    );
 
     let report = run_self_heal(SelfHealConfig {
         known_good_path: good,
@@ -147,10 +152,7 @@ fn self_heal_image_and_config_both_corrupt() {
     assert!(report.image_restored);
     assert_eq!(std::fs::read(&image).unwrap(), b"HEALER-OK");
     assert_eq!(std::fs::read(&cfg).unwrap(), cfg_bytes);
-    assert_eq!(
-        report.config,
-        Some(RunOutcome::Success { restarts: 1 })
-    );
+    assert_eq!(report.config, Some(RunOutcome::Success { restarts: 1 }));
 }
 
 #[test]
@@ -374,6 +376,46 @@ fn self_health_monitors_fail_on_corrupt_image() {
 }
 
 #[test]
+fn self_heal_from_env_and_seal_config() {
+    let _lock = guard();
+    clear_integrity_policy();
+    clear_restore_flag();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (artifact, good) = write_pair(dir.path(), "env.bin", b"ENV-GOOD", Some(b"ENV-BAD"));
+    let cfg_path = dir.path().join("env.kdl");
+    let cfg_good = dir.path().join("env.kdl.known_good");
+    let cfg_bytes = b"lovelacer { terminal \"return_error\" }\n";
+    std::fs::write(&cfg_good, cfg_bytes).unwrap();
+    std::fs::write(&cfg_path, b"BAD").unwrap();
+
+    // SAFETY: serialized by SELF_HEAL_TEST_LOCK; only this test mutates these keys.
+    unsafe {
+        std::env::set_var(lovelacer::ENV_KNOWN_GOOD, &good);
+        std::env::set_var(lovelacer::ENV_SELF_HEAL_REEXEC, "0");
+    }
+    let mut from_env = SelfHealConfig::from_env().unwrap();
+    assert!(!from_env.reexec_after_image_restore);
+    from_env.artifact_path = Some(artifact.clone());
+    from_env.config_path = Some(cfg_path.clone());
+    from_env.expected_digest = Some(fnv1a64(b"ENV-GOOD"));
+    from_env = from_env.seal_config_digest().unwrap();
+    // Sealing a corrupt config would seal the bad bytes; set expected explicitly.
+    from_env.expected_config_digest = Some(fnv1a64(cfg_bytes));
+
+    let report = run_self_heal(from_env).unwrap();
+    assert!(report.image_restored);
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"ENV-GOOD");
+    assert_eq!(std::fs::read(&cfg_path).unwrap(), cfg_bytes);
+
+    // SAFETY: same lock; restore process env after the from_env exercise.
+    unsafe {
+        std::env::remove_var(lovelacer::ENV_KNOWN_GOOD);
+        std::env::remove_var(lovelacer::ENV_SELF_HEAL_REEXEC);
+    }
+}
+
+#[test]
 fn self_heal_missing_known_good_errors() {
     let _lock = guard();
     let dir = tempfile::tempdir().unwrap();
@@ -412,5 +454,55 @@ fn self_heal_records_unit_names_in_history_on_mismatch_check() {
         fault_history()
             .iter()
             .any(|r| r.unit == SELF_IMAGE_UNIT || r.unit == SELF_CONFIG_UNIT)
+    );
+}
+
+#[test]
+fn self_heal_reexec_loads_restored_image() {
+    let _lock = guard();
+    let fixture =
+        std::path::PathBuf::from(env!("CARGO_BIN_EXE_lovelacer_self_heal_reexec_fixture"));
+    assert!(
+        fixture.is_file(),
+        "missing reexec fixture at {}",
+        fixture.display()
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("reexec_run");
+    let known = dir.path().join("reexec_run.known_good");
+    std::fs::copy(&fixture, &run).expect("copy run image");
+    std::fs::copy(&fixture, &known).expect("copy known-good image");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&run).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&run, perms).unwrap();
+    }
+
+    let output = std::process::Command::new(&run)
+        .env(lovelacer::ENV_KNOWN_GOOD, &known)
+        .env_remove("LOVELACER_REEXEC_PHASE")
+        .output()
+        .expect("spawn reexec fixture");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "reexec fixture failed status={:?} stderr={stderr}",
+        output.status.code()
+    );
+    assert!(
+        stderr.contains("reexec-ok"),
+        "expected reexec-ok marker, stderr={stderr}"
+    );
+    // Restored image must be a real executable again (not the tiny corrupt
+    // stub). Exact bytes may differ after platform re-signing (macOS codesign).
+    let run_len = std::fs::metadata(&run).unwrap().len();
+    assert!(
+        run_len > 64 * 1024,
+        "restored image still looks corrupt/truncated run_len={run_len}"
     );
 }

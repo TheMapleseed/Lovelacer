@@ -11,8 +11,9 @@
 #![cfg_attr(test, allow(missing_docs))]
 
 use lovelacer::{
-    CUnitRegistration, Engine, EngineConfig, SelfHealConfig, StrategyKind, TerminalPolicy,
-    register_c_unit, run_self_heal, try_run_as_worker,
+    CUnitRegistration, Engine, EngineConfig, ModeRequest, SelfCheckConfig, SelfHealConfig,
+    StrategyKind, SystemMode, TerminalPolicy, current_mode, image_was_restored, register_c_unit,
+    request_mode, reset_mode, run_self_checks, run_self_heal, try_run_as_worker,
 };
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -50,6 +51,13 @@ pub const LOVELACER_TERMINAL_RETURN_ERROR: c_int = 1;
 /// Terminal: degrade unit and continue.
 pub const LOVELACER_TERMINAL_DEGRADE: c_int = 2;
 
+/// System mode: nominal.
+pub const LOVELACER_MODE_NOMINAL: c_int = 0;
+/// System mode: degraded.
+pub const LOVELACER_MODE_DEGRADED: c_int = 1;
+/// System mode: safe.
+pub const LOVELACER_MODE_SAFE: c_int = 2;
+
 /// C configuration mirror of [`EngineConfig`].
 #[repr(C)]
 pub struct LovelacerConfig {
@@ -63,6 +71,10 @@ pub struct LovelacerConfig {
     pub backoff_ms: u32,
     /// Non-zero to run the subprocess strategy in-process.
     pub in_process: c_int,
+    /// Hang timeout in milliseconds; `0` disables hang kill.
+    pub hang_timeout_ms: u32,
+    /// SIGTERM→SIGKILL grace after hang, in milliseconds.
+    pub kill_grace_ms: u32,
 }
 
 impl Default for LovelacerConfig {
@@ -73,6 +85,8 @@ impl Default for LovelacerConfig {
             terminal: LOVELACER_TERMINAL_ABORT,
             backoff_ms: 50,
             in_process: 0,
+            hang_timeout_ms: 0,
+            kill_grace_ms: 200,
         }
     }
 }
@@ -106,6 +120,8 @@ fn config_from_c(c: &LovelacerConfig) -> Result<EngineConfig, c_int> {
         restart_window: Duration::ZERO,
         restart_window_max: 0,
         worker_exe: None,
+        hang_timeout: Duration::from_millis(u64::from(c.hang_timeout_ms)),
+        kill_grace: Duration::from_millis(u64::from(c.kill_grace_ms)),
         self_heal_known_good: None,
         self_heal_artifact: None,
         self_heal_config: None,
@@ -279,6 +295,71 @@ pub unsafe extern "C" fn lovelacer_run_unit(
     }
 }
 
+/// C parameters for [`lovelacer_self_heal_ex`].
+#[repr(C)]
+pub struct LovelacerSelfHealParams {
+    /// Required known-good image path.
+    pub known_good_path: *const c_char,
+    /// Optional artifact path (null → current executable).
+    pub artifact_path: *const c_char,
+    /// Optional config path.
+    pub config_path: *const c_char,
+    /// Non-zero to re-exec after image restore.
+    pub reexec: c_int,
+    /// Restart budget; `0` means default `3`.
+    pub restart_budget: u32,
+}
+
+/// C parameters for [`lovelacer_self_check`].
+#[repr(C)]
+pub struct LovelacerSelfCheckParams {
+    /// Required known-good path.
+    pub known_good_path: *const c_char,
+    /// Optional artifact path.
+    pub artifact_path: *const c_char,
+    /// Optional config path.
+    pub config_path: *const c_char,
+    /// Non-zero to require Nominal mode.
+    pub require_nominal: c_int,
+}
+
+/// Compact self-check report for C hosts.
+#[repr(C)]
+pub struct LovelacerSelfCheckReport {
+    /// Non-zero when every finding passed.
+    pub all_ok: c_int,
+    /// Known-good path present.
+    pub known_good_ok: c_int,
+    /// Image digest match.
+    pub image_ok: c_int,
+    /// Config digest match (or skipped).
+    pub config_ok: c_int,
+    /// Mode check.
+    pub mode_ok: c_int,
+}
+
+fn optional_c_path(ptr: *const c_char) -> Result<Option<PathBuf>, c_int> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: caller-provided optional NUL-terminated path.
+    let cstr = unsafe { CStr::from_ptr(ptr) };
+    let Ok(path) = cstr.to_str() else {
+        return Err(LOVELACER_ERR);
+    };
+    if path.is_empty() || path.len() > 4096 {
+        return Err(LOVELACER_ERR);
+    }
+    Ok(Some(PathBuf::from(path)))
+}
+
+fn required_c_path(ptr: *const c_char) -> Result<PathBuf, c_int> {
+    match optional_c_path(ptr)? {
+        Some(path) => Ok(path),
+        None => Err(LOVELACER_ERR),
+    }
+}
+
 /// Run Lovelacer self-heal against `known_good_path`.
 ///
 /// When `reexec` is non-zero and the image is restored, the process may be
@@ -288,29 +369,171 @@ pub unsafe extern "C" fn lovelacer_self_heal(
     known_good_path: *const c_char,
     reexec: c_int,
 ) -> c_int {
-    if known_good_path.is_null() {
-        return LOVELACER_ERR;
-    }
-    // SAFETY: caller-provided NUL-terminated path.
-    let cstr = unsafe { CStr::from_ptr(known_good_path) };
-    let Ok(path) = cstr.to_str() else {
-        return LOVELACER_ERR;
-    };
-    if path.is_empty() || path.len() > 4096 {
-        return LOVELACER_ERR;
-    }
-    match run_self_heal(SelfHealConfig {
-        known_good_path: PathBuf::from(path),
-        artifact_path: None,
-        expected_digest: None,
-        config_path: None,
-        expected_config_digest: None,
-        reexec_after_image_restore: reexec != 0,
+    let params = LovelacerSelfHealParams {
+        known_good_path,
+        artifact_path: ptr::null(),
+        config_path: ptr::null(),
+        reexec,
         restart_budget: 3,
+    };
+    // SAFETY: stack params with caller path pointer.
+    unsafe { lovelacer_self_heal_ex(&params) }
+}
+
+/// Extended self-heal with optional artifact/config paths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_self_heal_ex(params: *const LovelacerSelfHealParams) -> c_int {
+    if params.is_null() {
+        return LOVELACER_ERR;
+    }
+    // SAFETY: caller-provided params struct.
+    let params = unsafe { &*params };
+    let known_good = match required_c_path(params.known_good_path) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let artifact_path = match optional_c_path(params.artifact_path) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let config_path = match optional_c_path(params.config_path) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let budget = if params.restart_budget == 0 {
+        3
+    } else {
+        params.restart_budget
+    };
+    match run_self_heal(SelfHealConfig {
+        known_good_path: known_good,
+        artifact_path,
+        expected_digest: None,
+        config_path,
+        expected_config_digest: None,
+        reexec_after_image_restore: params.reexec != 0,
+        restart_budget: budget,
     }) {
         Ok(_) => LOVELACER_OK,
         Err(err) => map_error(err),
     }
+}
+
+/// Run healer self-checks; writes a compact report when `out` is non-null.
+///
+/// # Safety
+///
+/// `params` and optional `out` must be valid pointers from the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_self_check(
+    params: *const LovelacerSelfCheckParams,
+    out: *mut LovelacerSelfCheckReport,
+) -> c_int {
+    if params.is_null() {
+        return LOVELACER_ERR;
+    }
+    // SAFETY: caller-provided params.
+    let params = unsafe { &*params };
+    let known_good = match required_c_path(params.known_good_path) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let artifact = match optional_c_path(params.artifact_path) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let config = match optional_c_path(params.config_path) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    match run_self_checks(SelfCheckConfig {
+        known_good_path: known_good,
+        artifact_path: artifact,
+        expected_digest: None,
+        config_path: config,
+        expected_config_digest: None,
+        require_nominal_mode: params.require_nominal != 0,
+    }) {
+        Ok(report) => {
+            if !out.is_null() {
+                let finding = |id: &str| {
+                    report
+                        .findings
+                        .iter()
+                        .find(|f| f.id == id)
+                        .map(|f| if f.ok { 1 } else { 0 })
+                        .unwrap_or(1)
+                };
+                // SAFETY: caller-provided report pointer.
+                unsafe {
+                    ptr::write(
+                        out,
+                        LovelacerSelfCheckReport {
+                            all_ok: i32::from(report.all_ok),
+                            known_good_ok: finding("known_good_present"),
+                            image_ok: finding("self_image"),
+                            config_ok: finding("self_config"),
+                            mode_ok: finding("system_mode"),
+                        },
+                    );
+                }
+            }
+            if report.all_ok {
+                LOVELACER_OK
+            } else {
+                LOVELACER_ERR
+            }
+        }
+        Err(err) => map_error(err),
+    }
+}
+
+/// Current system mode (`LOVELACER_MODE_*`).
+#[unsafe(no_mangle)]
+pub extern "C" fn lovelacer_current_mode() -> c_int {
+    match current_mode() {
+        SystemMode::Nominal => LOVELACER_MODE_NOMINAL,
+        SystemMode::Degraded => LOVELACER_MODE_DEGRADED,
+        SystemMode::Safe => LOVELACER_MODE_SAFE,
+    }
+}
+
+fn mode_from_c(v: c_int) -> Option<SystemMode> {
+    match v {
+        LOVELACER_MODE_NOMINAL => Some(SystemMode::Nominal),
+        LOVELACER_MODE_DEGRADED => Some(SystemMode::Degraded),
+        LOVELACER_MODE_SAFE => Some(SystemMode::Safe),
+        _ => None,
+    }
+}
+
+/// Request a mode transition (`LOVELACER_MODE_*`).
+///
+/// Non-zero `allow_upgrade` permits Safe/Degraded → Nominal upgrades.
+#[unsafe(no_mangle)]
+pub extern "C" fn lovelacer_request_mode(mode: c_int, allow_upgrade: c_int) -> c_int {
+    let Some(mode) = mode_from_c(mode) else {
+        return LOVELACER_ERR;
+    };
+    match request_mode(ModeRequest {
+        mode,
+        allow_upgrade: allow_upgrade != 0,
+    }) {
+        Ok(_) => LOVELACER_OK,
+        Err(_) => LOVELACER_ERR,
+    }
+}
+
+/// Reset system mode to Nominal (tests / controlled recovery).
+#[unsafe(no_mangle)]
+pub extern "C" fn lovelacer_reset_mode() {
+    reset_mode();
+}
+
+/// Non-zero when the last self-heal restore rewrote the image.
+#[unsafe(no_mangle)]
+pub extern "C" fn lovelacer_image_was_restored() -> c_int {
+    i32::from(image_was_restored())
 }
 
 #[cfg(test)]
@@ -369,5 +592,24 @@ mod tests {
         assert_eq!(rc, LOVELACER_ERR_UNKNOWN_UNIT);
         // SAFETY: matching free.
         unsafe { lovelacer_engine_free(engine) };
+    }
+
+    #[test]
+    fn ffi_mode_and_restore_flag() {
+        lovelacer_reset_mode();
+        assert_eq!(lovelacer_current_mode(), LOVELACER_MODE_NOMINAL);
+        assert_eq!(lovelacer_request_mode(LOVELACER_MODE_SAFE, 0), LOVELACER_OK);
+        assert_eq!(lovelacer_current_mode(), LOVELACER_MODE_SAFE);
+        assert_eq!(
+            lovelacer_request_mode(LOVELACER_MODE_NOMINAL, 0),
+            LOVELACER_ERR
+        );
+        assert_eq!(
+            lovelacer_request_mode(LOVELACER_MODE_NOMINAL, 1),
+            LOVELACER_OK
+        );
+        assert_eq!(lovelacer_current_mode(), LOVELACER_MODE_NOMINAL);
+        let _ = lovelacer_image_was_restored();
+        lovelacer_reset_mode();
     }
 }

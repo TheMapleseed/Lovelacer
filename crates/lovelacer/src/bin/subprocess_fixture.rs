@@ -42,6 +42,18 @@ fn abort_once() -> Result<(), String> {
     Ok(())
 }
 
+fn hang_once() -> Result<(), String> {
+    let n = bump("hang_once");
+    if n == 0 {
+        // Wedged worker: supervisor hang_timeout must force-kill + restart.
+        loop {
+            std::thread::park();
+        }
+    }
+    let _ = std::fs::remove_file(counter_path("hang_once"));
+    Ok(())
+}
+
 static _KEEP: AtomicU32 = AtomicU32::new(0);
 
 fn main() {
@@ -49,6 +61,7 @@ fn main() {
     register_unit("always_ok", always_ok);
     register_unit("fail_twice", fail_twice);
     register_unit("abort_once", abort_once);
+    register_unit("hang_once", hang_once);
     Engine::enter_worker_if_needed();
     eprintln!("lovelacer_subprocess_fixture: supervisor mode (no worker env)");
 }

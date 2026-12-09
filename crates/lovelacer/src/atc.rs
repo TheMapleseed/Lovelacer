@@ -6,8 +6,8 @@
 use crate::error::{Error, Result};
 use crate::fault::Fault;
 use crate::fault_history::{RecordFaultParams, record_fault};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Shared abort flag for cooperative ATC.
@@ -108,10 +108,8 @@ where
         params.token.check()?;
         if let Some(deadline) = deadline {
             if Instant::now() >= deadline {
-                let fault = Fault::tasking_error(format!(
-                    "ATC timeout on '{}'",
-                    params.token.name()
-                ));
+                let fault =
+                    Fault::tasking_error(format!("ATC timeout on '{}'", params.token.name()));
                 record_fault(RecordFaultParams {
                     unit: params.token.name(),
                     fault: &fault,

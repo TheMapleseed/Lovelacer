@@ -1,6 +1,7 @@
-//! C1–C3 active (process-level); C4–C8 ignored scaffolds.
+//! C1–C9 tasking / supervision coverage.
 
 use lovelacer::{Engine, RestartWindowParams, RunOutcome, TerminalPolicy, register_unit};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -128,9 +129,7 @@ fn c5_protected_objects() {
 
 #[test]
 fn c6_abort_atc() {
-    use lovelacer::{
-        AbortToken, AbortTokenParams, AtcRunParams, run_until_abort_or_done,
-    };
+    use lovelacer::{AbortToken, AbortTokenParams, AtcRunParams, run_until_abort_or_done};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread;
 
@@ -253,4 +252,27 @@ fn c8_ravenscar_subset() {
     let reports = set.run_all().unwrap();
     assert_eq!(reports.len(), 2);
     assert_eq!(N.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn c9_hang_timeout_force_kill() {
+    let _g = rig_guard();
+    let fixture = PathBuf::from(env!("CARGO_BIN_EXE_lovelacer_subprocess_fixture"));
+    let counter = std::env::temp_dir().join("lovelacer_fixture_hang_once");
+    let _ = std::fs::remove_file(&counter);
+
+    let engine = Engine::builder()
+        .worker_exe(fixture)
+        .restart_budget(2)
+        .terminal(TerminalPolicy::ReturnError)
+        .backoff(Duration::from_millis(5))
+        .hang_timeout(Duration::from_millis(150))
+        .kill_grace(Duration::from_millis(50))
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        engine.run_unit("hang_once").unwrap(),
+        RunOutcome::Success { restarts: 1 }
+    );
 }

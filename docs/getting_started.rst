@@ -60,6 +60,23 @@ Startup order is mandatory (re-exec workers re-enter ``main``):
 
 Header: `../include/lovelacer.h <../include/lovelacer.h>`_
 
+Run the fuller C host sample::
+
+   bash examples/c_host/run.sh
+
+Self-heal bootstrap
+-------------------
+
+.. code-block:: rust
+
+   let engine = Engine::builder()
+       .self_heal_known_good("/opt/app/lovelacer.known_good")
+       .self_heal_reexec(true)
+       .terminal(TerminalPolicy::ReturnError)
+       .build()?;
+
+See `self_heal.rst <self_heal.rst>`_.
+
 Configuration
 -------------
 

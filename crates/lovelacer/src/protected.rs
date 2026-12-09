@@ -136,10 +136,8 @@ impl<T> ProtectedObject<T> {
         let mut iters = 0u32;
         while !(params.guard)(&guard) {
             if iters >= MAX_ENTRY_WAIT_ITERS || std::time::Instant::now() >= deadline {
-                let fault = Fault::tasking_error(format!(
-                    "protected '{}': timed entry expired",
-                    self.name
-                ));
+                let fault =
+                    Fault::tasking_error(format!("protected '{}': timed entry expired", self.name));
                 record_fault(RecordFaultParams {
                     unit: self.name.as_str(),
                     fault: &fault,
@@ -153,10 +151,8 @@ impl<T> ProtectedObject<T> {
                 params.slice
             };
             if slice.is_zero() {
-                let fault = Fault::tasking_error(format!(
-                    "protected '{}': timed entry expired",
-                    self.name
-                ));
+                let fault =
+                    Fault::tasking_error(format!("protected '{}': timed entry expired", self.name));
                 record_fault(RecordFaultParams {
                     unit: self.name.as_str(),
                     fault: &fault,

@@ -1,7 +1,7 @@
-/* Feature-complete C host sample (Ada featureset E5).
+/* Feature-complete C host sample (featureset E5).
  *
  * Demonstrates: unit registration, soft-fault recovery under in-process
- * supervision, and KDL-optional defaults via LovelacerConfig.
+ * supervision, mode probes, and defaults via LovelacerConfig.
  *
  * Build (from repo root after `cargo build -p lovelacer-ffi`):
  *   cc -Iinclude examples/c_host/main.c \
@@ -75,5 +75,24 @@ int main(void) {
         return 1;
     }
     printf("c_host ok flaky_restarts=%u\n", restarts);
+
+    /* Mode + restore flag probes (self-check needs host-supplied known-good). */
+    lovelacer_reset_mode();
+    if (lovelacer_request_mode(LOVELACER_MODE_DEGRADED, 0) != LOVELACER_OK) {
+        fprintf(stderr, "request_mode degraded failed\n");
+        return 1;
+    }
+    int mode = lovelacer_current_mode();
+    if (mode != LOVELACER_MODE_DEGRADED) {
+        fprintf(stderr, "expected degraded mode, got %d\n", mode);
+        return 1;
+    }
+    if (lovelacer_request_mode(LOVELACER_MODE_NOMINAL, 1) != LOVELACER_OK) {
+        fprintf(stderr, "request_mode upgrade failed\n");
+        return 1;
+    }
+    printf("c_host mode=%d restored_flag=%d\n",
+           lovelacer_current_mode(),
+           lovelacer_image_was_restored());
     return 0;
 }

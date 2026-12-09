@@ -11,6 +11,10 @@ fn b1_generic_fault_model() {
 
     let signal = Fault::new(FaultKind::SignalExit(9), "killed");
     assert_eq!(signal.kind, FaultKind::SignalExit(9));
+
+    let hang = Fault::hang("worker wedged");
+    assert_eq!(hang.kind, FaultKind::Hang);
+    assert_eq!(hang.kind.as_str(), "hang");
 }
 
 #[test]

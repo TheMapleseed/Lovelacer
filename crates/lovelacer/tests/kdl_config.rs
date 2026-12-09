@@ -15,6 +15,8 @@ lovelacer {
     in_process #true
     restart_window_ms 1000
     restart_window_max 2
+    hang_timeout_ms 250
+    kill_grace_ms 75
 }
 "#,
     )
@@ -26,6 +28,8 @@ lovelacer {
     assert!(cfg.in_process);
     assert_eq!(cfg.restart_window.as_millis(), 1000);
     assert_eq!(cfg.restart_window_max, 2);
+    assert_eq!(cfg.hang_timeout.as_millis(), 250);
+    assert_eq!(cfg.kill_grace.as_millis(), 75);
 }
 
 #[test]

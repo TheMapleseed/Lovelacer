@@ -1,7 +1,8 @@
-Ada-style featureset checklist
-==============================
+Reliability featureset checklist
+================================
 
-Tracking list for a full Ada-inspired reliability featureset in Lovelacer.
+Tracking list for the Ada-**inspired** reliability featureset in Lovelacer
+(implemented for **Rust** and **C** hosts — not an Ada language product).
 Status values:
 
 * **done** — implemented and covered by the Ada test rig
@@ -71,6 +72,8 @@ C. Tasking and protected objects
 * [done] ``C6`` Abort / ATC (cooperative abort tokens)
 * [done] ``C7`` Timed entry calls / selective accepts
 * [done] ``C8`` Ravenscar-profile subset (``RavenscarSet``)
+* [done] ``C9`` Hang timeout + force-kill / restart (``hang_timeout`` /
+  ``kill_grace``; ``FaultKind::Hang``)
 
 D. Recovery and FDIR patterns
 -----------------------------
@@ -90,9 +93,9 @@ E. Host and language surfaces
 
 * [done] ``E1`` Rust crate API
 * [done] ``E2`` C ABI + header + smoke
-* [done] ``E3`` Ada binding (thick/thin) for GNAT hosts — ``bindings/ada/``
+* [done] ``E3`` C ABI extended surface (self-heal / self-check / mode)
 * [done] ``E4`` KDL configuration
-* [done] ``E5`` Feature-complete C/Ada example applications — ``examples/c_host``, ``examples/ada_host``
+* [done] ``E5`` C example applications — ``examples/c_host``, ``examples/c_smoke``
 
 F. Flight / assurance
 ---------------------

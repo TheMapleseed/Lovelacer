@@ -13,6 +13,8 @@ pub enum FaultKind {
     SignalExit(i32),
     /// Child process died without a clean status (kill races, unknown).
     UnexpectedDeath,
+    /// Worker exceeded the hang timeout and was force-killed by the supervisor.
+    Hang,
     /// Panic caught in-process (contracts / non-subprocess paths).
     Panic,
     /// Checkpoint restore or integrity check failed.
@@ -43,6 +45,7 @@ impl FaultKind {
             Self::NonZeroExit(_) => "non_zero_exit",
             Self::SignalExit(_) => "signal_exit",
             Self::UnexpectedDeath => "unexpected_death",
+            Self::Hang => "hang",
             Self::Panic => "panic",
             Self::RecoveryFailed => "recovery_failed",
             Self::ConstraintError => "constraint_error",
@@ -60,6 +63,7 @@ impl fmt::Display for FaultKind {
             Self::NonZeroExit(code) => write!(f, "non-zero exit ({code})"),
             Self::SignalExit(sig) => write!(f, "signal exit ({sig})"),
             Self::UnexpectedDeath => write!(f, "unexpected death"),
+            Self::Hang => write!(f, "hang"),
             Self::Panic => write!(f, "panic"),
             Self::RecoveryFailed => write!(f, "recovery failed"),
             Self::ConstraintError => write!(f, "Constraint_Error"),
@@ -111,6 +115,11 @@ impl Fault {
     /// Ada ``Tasking_Error``.
     pub fn tasking_error(message: impl Into<String>) -> Self {
         Self::new(FaultKind::TaskingError, message)
+    }
+
+    /// Worker hang (supervisor timeout + forced kill).
+    pub fn hang(message: impl Into<String>) -> Self {
+        Self::new(FaultKind::Hang, message)
     }
 }
 

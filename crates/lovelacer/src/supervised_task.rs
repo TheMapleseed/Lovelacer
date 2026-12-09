@@ -81,10 +81,8 @@ pub fn run_supervised_task(params: SupervisedTaskParams) -> Result<SupervisedTas
                 return Ok(SupervisedTaskReport { restarts });
             }
             Err(message) => {
-                let fault = Fault::tasking_error(format!(
-                    "supervised task '{}': {message}",
-                    params.name
-                ));
+                let fault =
+                    Fault::tasking_error(format!("supervised task '{}': {message}", params.name));
                 record_fault(RecordFaultParams {
                     unit: params.name.as_str(),
                     fault: &fault,

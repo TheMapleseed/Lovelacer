@@ -11,6 +11,8 @@ pub enum CoreFaultKind {
     SignalExit,
     /// Unexpected death.
     UnexpectedDeath,
+    /// Supervisor hang timeout / forced kill.
+    Hang,
     /// Panic.
     Panic,
     /// Recovery failed.
@@ -33,6 +35,7 @@ impl CoreFaultKind {
             Self::NonZeroExit => "non_zero_exit",
             Self::SignalExit => "signal_exit",
             Self::UnexpectedDeath => "unexpected_death",
+            Self::Hang => "hang",
             Self::Panic => "panic",
             Self::RecoveryFailed => "recovery_failed",
             Self::ConstraintError => "constraint_error",

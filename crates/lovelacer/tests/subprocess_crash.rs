@@ -55,3 +55,19 @@ fn subprocess_abort_recovers() {
     let outcome = engine.run_unit("abort_once").unwrap();
     assert_eq!(outcome, RunOutcome::Success { restarts: 1 });
 }
+
+#[test]
+fn subprocess_hang_force_kill_recovers() {
+    reset_counter("hang_once");
+    let engine = Engine::builder()
+        .worker_exe(fixture_exe())
+        .restart_budget(2)
+        .terminal(TerminalPolicy::ReturnError)
+        .backoff(Duration::from_millis(5))
+        .hang_timeout(Duration::from_millis(150))
+        .kill_grace(Duration::from_millis(50))
+        .build()
+        .unwrap();
+    let outcome = engine.run_unit("hang_once").unwrap();
+    assert_eq!(outcome, RunOutcome::Success { restarts: 1 });
+}

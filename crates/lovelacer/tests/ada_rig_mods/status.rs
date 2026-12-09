@@ -30,6 +30,7 @@ pub enum FeatureId {
     C6,
     C7,
     C8,
+    C9,
     D1,
     D2,
     D3,
@@ -200,6 +201,11 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
         status: FeatureStatus::Done,
     },
     FeatureRow {
+        id: FeatureId::C9,
+        title: "hang timeout force-kill",
+        status: FeatureStatus::Done,
+    },
+    FeatureRow {
         id: FeatureId::D1,
         title: "kill-and-restart supervisor",
         status: FeatureStatus::Done,
@@ -256,7 +262,7 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     },
     FeatureRow {
         id: FeatureId::E3,
-        title: "Ada binding",
+        title: "C ABI extended surface (heal/mode)",
         status: FeatureStatus::Done,
     },
     FeatureRow {
@@ -266,7 +272,7 @@ pub const FEATURE_MATRIX: &[FeatureRow] = &[
     },
     FeatureRow {
         id: FeatureId::E5,
-        title: "full C/Ada example apps",
+        title: "C host example apps",
         status: FeatureStatus::Done,
     },
     FeatureRow {
@@ -450,6 +456,11 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
         ignored: false,
     },
     CoverageLink {
+        id: FeatureId::C9,
+        test_path: "tasking::c9_hang_timeout_force_kill",
+        ignored: false,
+    },
+    CoverageLink {
         id: FeatureId::D1,
         test_path: "fdir::d1_kill_restart_in_process",
         ignored: false,
@@ -506,7 +517,7 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     },
     CoverageLink {
         id: FeatureId::E3,
-        test_path: "host_surface::e3_ada_binding",
+        test_path: "host_surface::e3_c_abi_extended_surface",
         ignored: false,
     },
     CoverageLink {
@@ -516,7 +527,7 @@ pub const COVERAGE_MAP: &[CoverageLink] = &[
     },
     CoverageLink {
         id: FeatureId::E5,
-        test_path: "host_surface::e5_full_host_examples",
+        test_path: "host_surface::e5_c_host_examples",
         ignored: false,
     },
     CoverageLink {
@@ -594,6 +605,7 @@ impl FeatureId {
             Self::C6 => "C6",
             Self::C7 => "C7",
             Self::C8 => "C8",
+            Self::C9 => "C9",
             Self::D1 => "D1",
             Self::D2 => "D2",
             Self::D3 => "D3",

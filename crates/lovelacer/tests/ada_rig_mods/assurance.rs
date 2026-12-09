@@ -17,8 +17,8 @@ fn f2_no_std_core() {
     assert!(manifest.exists());
     let lib = std::fs::read_to_string(root.join("crates/lovelacer-core/src/lib.rs")).unwrap();
     assert!(lib.contains("#![no_std]"));
-    // Exercise the dependency graph: core types must be constructible.
-    use lovelacer_core::{
+    // Exercise host re-exports of lovelacer-core.
+    use lovelacer::{
         CoreFaultKind, CoreRangeI64, CoreRangeI64Params, CoreStaticPool, CoreSystemMode,
         is_ada_predefined,
     };

@@ -34,9 +34,16 @@ Subprocess supervisor
 ---------------------
 
 1. Parent spawns ``current_exe`` with ``LOVELACER_WORKER=<unit>``.
-2. Unix: length-prefixed fault messages over a pipe (``LOVELACER_IPC_FD``).
-3. Child runs the registered unit and exits with a status code.
-4. Parent maps exit / signal / IPC message to ``Fault``, then heals.
+2. Parent waits for the child (optional ``hang_timeout`` / ``hang_timeout_ms``).
+3. On hang: SIGTERM, wait ``kill_grace`` / ``kill_grace_ms``, then SIGKILL;
+   fault kind ``Hang``; heal/restart within budget.
+4. Unix: length-prefixed soft-fault messages over a pipe (``LOVELACER_IPC_FD``)
+   are read **after** the child exits (so a wedged worker cannot block the
+   supervisor on IPC).
+5. Parent maps exit / signal / hang / IPC message to ``Fault``, then heals.
+
+``hang_timeout`` of zero (default) waits until the child exits — crash restart
+only. Set a positive timeout for hang detection on running systems.
 
 Units must be registered in **both** supervisor and worker entry (workers
 re-enter process startup). Prefer ``register_unit`` /

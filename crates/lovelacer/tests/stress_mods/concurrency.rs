@@ -9,8 +9,8 @@ use lovelacer::{
     get_old_values, get_result_value, request_mode, reset_mode, run_supervised_task,
     set_old_values, set_result_value,
 };
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 

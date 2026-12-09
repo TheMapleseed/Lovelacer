@@ -96,6 +96,12 @@ pub struct EngineConfig {
     pub restart_window_max: u32,
     /// Optional worker executable for subprocess strategy.
     pub worker_exe: Option<PathBuf>,
+    /// Max wall time for a worker run before hang kill.
+    ///
+    /// [`Duration::ZERO`] disables hang detection (wait until the child exits).
+    pub hang_timeout: Duration,
+    /// After a hang, wait this long after SIGTERM before SIGKILL (Unix).
+    pub kill_grace: Duration,
     /// When set, [`crate::Engine::from_config`] runs self-heal against this
     /// known-good image before returning.
     pub self_heal_known_good: Option<PathBuf>,
@@ -119,6 +125,8 @@ impl Default for EngineConfig {
             restart_window: Duration::ZERO,
             restart_window_max: 0,
             worker_exe: None,
+            hang_timeout: Duration::ZERO,
+            kill_grace: Duration::from_millis(200),
             self_heal_known_good: None,
             self_heal_artifact: None,
             self_heal_config: None,
@@ -212,6 +220,14 @@ fn apply_config_field(args: ConfigFieldArgs<'_>) -> Result<()> {
                     cfg.worker_exe = Some(PathBuf::from(s));
                 }
             }
+        }
+        "hang_timeout_ms" => {
+            let ms = entry_u32(node, "hang_timeout_ms")?;
+            cfg.hang_timeout = Duration::from_millis(u64::from(ms));
+        }
+        "kill_grace_ms" => {
+            let ms = entry_u32(node, "kill_grace_ms")?;
+            cfg.kill_grace = Duration::from_millis(u64::from(ms));
         }
         "self_heal" => apply_self_heal_node(node, cfg)?,
         other => {

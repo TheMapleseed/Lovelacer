@@ -23,10 +23,10 @@ mod concurrency;
 mod fdir;
 #[path = "stress_mods/heal.rs"]
 mod heal;
-#[path = "stress_mods/soak.rs"]
-mod soak;
 #[path = "stress_mods/self_heal_stress.rs"]
 mod self_heal_stress;
+#[path = "stress_mods/soak.rs"]
+mod soak;
 #[path = "stress_mods/subprocess.rs"]
 mod subprocess;
 

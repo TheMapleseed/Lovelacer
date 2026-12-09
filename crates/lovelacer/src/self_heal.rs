@@ -131,6 +131,8 @@ fn integrity_engine(budget: u32) -> Result<Engine> {
         restart_window: Duration::ZERO,
         restart_window_max: 0,
         worker_exe: None,
+        hang_timeout: Duration::ZERO,
+        kill_grace: Duration::from_millis(50),
         self_heal_known_good: None,
         self_heal_artifact: None,
         self_heal_config: None,
@@ -229,6 +231,7 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
 
 fn reexec_current_process() -> Result<()> {
     let exe = std::env::current_exe().map_err(Error::Io)?;
+    refresh_executable_signature(&exe)?;
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
 
     #[cfg(unix)]
@@ -250,4 +253,27 @@ fn reexec_current_process() -> Result<()> {
         #[allow(clippy::exit)]
         std::process::exit(code);
     }
+}
+
+/// Best-effort signature refresh after on-disk restore (required on macOS).
+fn refresh_executable_signature(path: &std::path::Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(path)
+            .status()
+            .map_err(Error::Io)?;
+        if !status.success() {
+            return Err(Error::Io(std::io::Error::other(format!(
+                "codesign --force -s - failed for {}",
+                path.display()
+            ))));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }

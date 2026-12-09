@@ -8,6 +8,9 @@ lovelacer {
     backoff_ms 50
     // Set true only for tests / constrained hosts (no process isolation).
     in_process #false
+    // Hang kill: 0 disables; otherwise force-kill wedged workers (SIGTERM→SIGKILL).
+    // hang_timeout_ms 5000
+    // kill_grace_ms 200
     // Self-heal: verify/restore this binary from a known-good sibling.
     // self_heal {
     //     known_good "/opt/app/lovelacer.known_good"

@@ -107,6 +107,20 @@ impl EngineBuilder {
         self
     }
 
+    /// Max wall time for a subprocess worker before hang kill.
+    ///
+    /// [`std::time::Duration::ZERO`] disables hang detection.
+    pub fn hang_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.config.hang_timeout = timeout;
+        self
+    }
+
+    /// SIGTERM→SIGKILL grace after a hang timeout (Unix).
+    pub fn kill_grace(mut self, grace: std::time::Duration) -> Self {
+        self.config.kill_grace = grace;
+        self
+    }
+
     /// Enable bootstrap self-heal against a known-good image.
     pub fn self_heal_known_good(mut self, path: impl Into<PathBuf>) -> Self {
         self.config.self_heal_known_good = Some(path.into());
@@ -185,6 +199,8 @@ impl Engine {
             SubprocessSupervisor::new()
         };
         subprocess.worker_exe = config.worker_exe.clone();
+        subprocess.hang_timeout = config.hang_timeout;
+        subprocess.kill_grace = config.kill_grace;
         Ok(Self {
             config,
             registry,

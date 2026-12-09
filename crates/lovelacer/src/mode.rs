@@ -31,7 +31,9 @@ impl SystemMode {
             "nominal" => Ok(Self::Nominal),
             "degraded" => Ok(Self::Degraded),
             "safe" => Ok(Self::Safe),
-            other => Err(Error::InvalidArgument(format!("unknown system mode '{other}'"))),
+            other => Err(Error::InvalidArgument(format!(
+                "unknown system mode '{other}'"
+            ))),
         }
     }
 
