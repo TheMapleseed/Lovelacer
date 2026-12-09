@@ -18,11 +18,17 @@ Strategies
 ======================== ==============================================
 Kind                     Status
 ======================== ==============================================
-``subprocess_supervisor`` Default; implemented (kill + restart)
-``contracts_recovery``   Stub (phase 2) — config-selectable
-``checkpoint_rollback``  Stub (phase 3) — config-selectable
-``binary_integrity``     Stub (phase 4) — config-selectable
+``subprocess_supervisor`` Default; kill worker + restart (IPC on Unix)
+``contracts_recovery``   Pre/post/invariant + recovery handlers
+``checkpoint_rollback``  Snapshot before run; restore on fault
+``binary_integrity``     Digest verify; restore from known-good image
 ======================== ==============================================
+
+Also supported on the engine:
+
+* ``run_units`` — sequential multi-unit supervision
+* ``restart_window`` / ``restart_window_max`` — OTP-style rate limiting
+* ``worker_exe`` — override worker binary for subprocess tests/hosts
 
 Subprocess supervisor
 ---------------------

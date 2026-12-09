@@ -1,25 +1,26 @@
-//! Binary integrity strategy (stub for phase 4).
+//! Binary / artifact integrity strategy.
 
 use super::{FaultEvent, HealContext, HealStrategy, StrategyOutcome};
 use crate::config::StrategyKind;
 use crate::error::{Error, Result};
-/// Detect corruption and repair or re-exec a known-good image.
-///
-/// Stubbed in v1.
+use crate::fault::{Fault, FaultKind};
+use crate::integrity::{prepare_digest, restore_from_known_good, verify_artifact};
+use crate::unit::{self, take_reported};
+use std::thread;
+
+/// Verify artifact digest before the unit runs; restore known-good on heal.
 #[derive(Debug, Default)]
-pub struct BinaryIntegrity {
-    force_enable: bool,
-}
+pub struct BinaryIntegrity;
 
 impl BinaryIntegrity {
-    /// Create the stubbed strategy.
+    /// Create the strategy.
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
-    /// Whether a non-stub implementation is available.
+    /// Strategy is fully implemented.
     pub fn is_implemented(&self) -> bool {
-        self.force_enable
+        true
     }
 }
 
@@ -32,16 +33,45 @@ impl HealStrategy for BinaryIntegrity {
         StrategyKind::BinaryIntegrity
     }
 
-    fn run(&self, _ctx: &mut HealContext) -> Result<StrategyOutcome> {
-        Err(Error::StrategyUnavailable(
-            "binary_integrity is not implemented in this release".into(),
-        ))
+    fn prepare(&self, _ctx: &mut HealContext) -> Result<()> {
+        let _ = prepare_digest()?;
+        Ok(())
+    }
+
+    fn run(&self, ctx: &mut HealContext) -> Result<StrategyOutcome> {
+        if let Err(err) = verify_artifact() {
+            return map_reported(err);
+        }
+        match unit::run_registered(ctx.unit.as_str()) {
+            Ok(()) => Ok(StrategyOutcome::Success),
+            Err(err) => map_reported(err),
+        }
     }
 
     fn heal(&self, event: FaultEvent<'_>) -> Result<()> {
-        Err(Error::Internal(format!(
-            "binary_integrity heal invoked on stub: {}",
-            event.fault
-        )))
+        restore_from_known_good()?;
+        event.ctx.record_fault(event.fault.clone());
+        if !event.ctx.backoff.is_zero() {
+            thread::sleep(event.ctx.backoff);
+        }
+        Ok(())
     }
+}
+
+fn map_reported(err: Error) -> Result<StrategyOutcome> {
+    if let Some(msg) = take_reported(&err) {
+        let kind = if msg.contains("integrity") {
+            FaultKind::RecoveryFailed
+        } else {
+            FaultKind::Reported
+        };
+        return Ok(StrategyOutcome::Faulted(Fault::new(kind, msg.to_string())));
+    }
+    if matches!(err, Error::UnknownUnit(_)) {
+        return Err(err);
+    }
+    Ok(StrategyOutcome::Faulted(Fault::new(
+        FaultKind::RecoveryFailed,
+        err.to_string(),
+    )))
 }

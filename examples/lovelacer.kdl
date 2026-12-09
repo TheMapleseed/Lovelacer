@@ -8,4 +8,9 @@ lovelacer {
     backoff_ms 50
     // Set true only for tests / constrained hosts (no process isolation).
     in_process #false
+    // Self-heal: verify/restore this binary from a known-good sibling.
+    // self_heal {
+    //     known_good "/opt/app/lovelacer.known_good"
+    //     reexec_after_restore #true
+    // }
 }

@@ -3,7 +3,7 @@
  *
  * Startup order:
  *   1. lovelacer_register_unit(...) for every unit
- *   2. lovelacer_maybe_run_worker()   /* exits if this is a worker child */
+ *   2. lovelacer_maybe_run_worker()   -- exits if this is a worker child
  *   3. lovelacer_engine_new(...) or lovelacer_engine_from_kdl(...)
  *   4. lovelacer_run_unit(...)
  *   5. lovelacer_engine_free(...)
@@ -56,6 +56,12 @@ void *lovelacer_engine_from_kdl(const char *path);
 void lovelacer_engine_free(void *engine);
 
 int lovelacer_run_unit(void *engine, const char *name, uint32_t *restarts_out);
+
+/**
+ * Verify/restore this process image from known_good_path (self-heal).
+ * Non-zero reexec requests process replacement after a restore.
+ */
+int lovelacer_self_heal(const char *known_good_path, int reexec);
 
 #ifdef __cplusplus
 }

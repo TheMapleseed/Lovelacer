@@ -13,6 +13,9 @@ Document map
 * `architecture.rst <architecture.rst>`_ — engine, strategies, IPC, C FFI
 * `compliance.rst <compliance.rst>`_ — NASA/JPL Power of 10 alignment
 * `compliance_checklist.rst <compliance_checklist.rst>`_ — release audit list
+* `self_heal.rst <self_heal.rst>`_ — healer heals itself (bootstrap model)
+* `ada_featureset_checklist.rst <ada_featureset_checklist.rst>`_ — full Ada-style
+  featureset todo / done / partial checklist + test-rig instructions
 * `api.rst <api.rst>`_ — Rust and C API reference (summary)
 
 Parent index: `../README.rst <../README.rst>`_

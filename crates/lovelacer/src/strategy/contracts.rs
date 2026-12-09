@@ -1,28 +1,28 @@
-//! Contracts + recovery strategy (stub for phase 2).
+//! Ada-style contracts + recovery strategy.
 
 use super::{FaultEvent, HealContext, HealStrategy, StrategyOutcome};
 use crate::config::StrategyKind;
+use crate::contract_registry::{eval_predicate, get_contract};
 use crate::error::{Error, Result};
 use crate::fault::{Fault, FaultKind};
+use crate::unit::{self, take_reported};
+use std::thread;
 
-/// Ada-style pre/post/invariant checks with registered recovery paths.
+/// Contracts strategy: precondition → unit → postcondition → invariant.
 ///
-/// Stubbed in v1: selecting this strategy via config returns
-/// [`Error::StrategyUnavailable`] unless `force_enable` is set for experiments.
+/// On fault, an optional recovery handler runs before the next attempt.
 #[derive(Debug, Default)]
-pub struct ContractsRecovery {
-    force_enable: bool,
-}
+pub struct ContractsRecovery;
 
 impl ContractsRecovery {
-    /// Create the stubbed strategy.
+    /// Create the strategy.
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
-    /// Whether a non-stub implementation is available.
+    /// Strategy is fully implemented.
     pub fn is_implemented(&self) -> bool {
-        self.force_enable
+        true
     }
 }
 
@@ -35,22 +35,61 @@ impl HealStrategy for ContractsRecovery {
         StrategyKind::ContractsRecovery
     }
 
-    fn run(&self, _ctx: &mut HealContext) -> Result<StrategyOutcome> {
-        Err(Error::StrategyUnavailable(
-            "contracts_recovery is not implemented in this release".into(),
-        ))
+    fn run(&self, ctx: &mut HealContext) -> Result<StrategyOutcome> {
+        let unit = ctx.unit.as_str();
+        let contract = get_contract(unit);
+        if let Some(ref contract) = contract {
+            if let Err(err) = eval_predicate("precondition", contract.precondition) {
+                return map_reported(err);
+            }
+        }
+
+        match unit::run_registered(unit) {
+            Ok(()) => {}
+            Err(err) => return map_reported(err),
+        }
+
+        if let Some(ref contract) = contract {
+            if let Err(err) = eval_predicate("postcondition", contract.postcondition) {
+                return map_reported(err);
+            }
+            if let Err(err) = eval_predicate("invariant", contract.invariant) {
+                return map_reported(err);
+            }
+        }
+
+        Ok(StrategyOutcome::Success)
     }
 
     fn heal(&self, event: FaultEvent<'_>) -> Result<()> {
-        Err(Error::Internal(format!(
-            "contracts_recovery heal invoked on stub: {}",
-            event.fault
-        )))
+        let unit = event.ctx.unit.as_str();
+        if let Some(contract) = get_contract(unit) {
+            if let Some(recovery) = contract.recovery {
+                recovery().map_err(|message| {
+                    Error::Internal(format!("reported:contract recovery failed: {message}"))
+                })?;
+            }
+        }
+        event.ctx.record_fault(event.fault.clone());
+        if !event.ctx.backoff.is_zero() {
+            thread::sleep(event.ctx.backoff);
+        }
+        Ok(())
     }
 }
 
-/// Placeholder so the stub type references FaultKind in docs/tests.
-#[allow(dead_code)]
-fn _stub_fault() -> Fault {
-    Fault::new(FaultKind::RecoveryFailed, "contracts stub")
+fn map_reported(err: Error) -> Result<StrategyOutcome> {
+    if let Some(msg) = take_reported(&err) {
+        return Ok(StrategyOutcome::Faulted(Fault::new(
+            FaultKind::Reported,
+            msg.to_string(),
+        )));
+    }
+    if matches!(err, Error::UnknownUnit(_)) {
+        return Err(err);
+    }
+    Ok(StrategyOutcome::Faulted(Fault::new(
+        FaultKind::UnexpectedDeath,
+        err.to_string(),
+    )))
 }

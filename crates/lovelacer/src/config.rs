@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Result};
 use kdl::{KdlDocument, KdlNode};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Available heal strategies.
@@ -11,11 +11,11 @@ pub enum StrategyKind {
     /// Kill failed worker subprocess and restart (default).
     #[default]
     SubprocessSupervisor,
-    /// Ada-style contracts with recovery handlers (phase 2).
+    /// Ada-style contracts with recovery handlers.
     ContractsRecovery,
-    /// Checkpoint / rollback (phase 3).
+    /// Checkpoint / rollback.
     CheckpointRollback,
-    /// Binary integrity repair / re-exec (phase 4).
+    /// Binary integrity repair / restore known-good.
     BinaryIntegrity,
 }
 
@@ -90,6 +90,18 @@ pub struct EngineConfig {
     pub backoff: Duration,
     /// When strategy is subprocess, run in-process instead (testing).
     pub in_process: bool,
+    /// Sliding restart window (`Duration::ZERO` disables rate limiting).
+    pub restart_window: Duration,
+    /// Max restarts allowed inside [`Self::restart_window`].
+    pub restart_window_max: u32,
+    /// Optional worker executable for subprocess strategy.
+    pub worker_exe: Option<PathBuf>,
+    /// When set, [`crate::Engine::from_config`] runs self-heal against this
+    /// known-good image before returning.
+    pub self_heal_known_good: Option<PathBuf>,
+    /// Re-exec after self-heal restores a corrupted image (default true when
+    /// self-heal is enabled via KDL).
+    pub self_heal_reexec: bool,
 }
 
 impl Default for EngineConfig {
@@ -100,6 +112,11 @@ impl Default for EngineConfig {
             terminal: TerminalPolicy::AbortProcess,
             backoff: Duration::from_millis(50),
             in_process: false,
+            restart_window: Duration::ZERO,
+            restart_window_max: 0,
+            worker_exe: None,
+            self_heal_known_good: None,
+            self_heal_reexec: true,
         }
     }
 }
@@ -120,33 +137,11 @@ pub fn load_kdl_str(text: &str) -> Result<EngineConfig> {
     for node in doc.nodes() {
         match node.name().value() {
             "lovelacer" => apply_lovelacer_node(node, &mut cfg)?,
-            "strategy" => {
-                if let Some(entry) = node.entries().first() {
-                    if let Some(s) = entry.value().as_string() {
-                        cfg.strategy = StrategyKind::parse(s)?;
-                    }
-                }
-            }
-            "restart_budget" => {
-                cfg.restart_budget = entry_u32(node, "restart_budget")?;
-            }
-            "terminal" => {
-                if let Some(entry) = node.entries().first() {
-                    if let Some(s) = entry.value().as_string() {
-                        cfg.terminal = TerminalPolicy::parse(s)?;
-                    }
-                }
-            }
-            "backoff_ms" => {
-                let ms = entry_u32(node, "backoff_ms")?;
-                cfg.backoff = Duration::from_millis(u64::from(ms));
-            }
-            "in_process" => {
-                cfg.in_process = entry_bool(node, "in_process")?;
-            }
-            other => {
-                return Err(Error::Config(format!("unknown top-level node '{other}'")));
-            }
+            other => apply_config_field(ConfigFieldArgs {
+                name: other,
+                node,
+                cfg: &mut cfg,
+            })?,
         }
     }
     Ok(cfg)
@@ -155,35 +150,93 @@ pub fn load_kdl_str(text: &str) -> Result<EngineConfig> {
 fn apply_lovelacer_node(node: &KdlNode, cfg: &mut EngineConfig) -> Result<()> {
     if let Some(children) = node.children() {
         for child in children.nodes() {
+            apply_config_field(ConfigFieldArgs {
+                name: child.name().value(),
+                node: child,
+                cfg,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+struct ConfigFieldArgs<'a> {
+    name: &'a str,
+    node: &'a KdlNode,
+    cfg: &'a mut EngineConfig,
+}
+
+fn apply_config_field(args: ConfigFieldArgs<'_>) -> Result<()> {
+    let ConfigFieldArgs { name, node, cfg } = args;
+    match name {
+        "strategy" => {
+            if let Some(entry) = node.entries().first() {
+                if let Some(s) = entry.value().as_string() {
+                    cfg.strategy = StrategyKind::parse(s)?;
+                }
+            }
+        }
+        "restart_budget" => {
+            cfg.restart_budget = entry_u32(node, "restart_budget")?;
+        }
+        "terminal" => {
+            if let Some(entry) = node.entries().first() {
+                if let Some(s) = entry.value().as_string() {
+                    cfg.terminal = TerminalPolicy::parse(s)?;
+                }
+            }
+        }
+        "backoff_ms" => {
+            let ms = entry_u32(node, "backoff_ms")?;
+            cfg.backoff = Duration::from_millis(u64::from(ms));
+        }
+        "in_process" => {
+            cfg.in_process = entry_bool(node, "in_process")?;
+        }
+        "restart_window_ms" => {
+            let ms = entry_u32(node, "restart_window_ms")?;
+            cfg.restart_window = Duration::from_millis(u64::from(ms));
+        }
+        "restart_window_max" => {
+            cfg.restart_window_max = entry_u32(node, "restart_window_max")?;
+        }
+        "worker_exe" => {
+            if let Some(entry) = node.entries().first() {
+                if let Some(s) = entry.value().as_string() {
+                    cfg.worker_exe = Some(PathBuf::from(s));
+                }
+            }
+        }
+        "self_heal" => apply_self_heal_node(node, cfg)?,
+        other => {
+            return Err(Error::Config(format!("unknown config node '{other}'")));
+        }
+    }
+    Ok(())
+}
+
+fn apply_self_heal_node(node: &KdlNode, cfg: &mut EngineConfig) -> Result<()> {
+    // Allow `self_heal "/path/to/known_good"` as a shorthand.
+    if let Some(entry) = node.entries().first() {
+        if let Some(s) = entry.value().as_string() {
+            cfg.self_heal_known_good = Some(PathBuf::from(s));
+        }
+    }
+    if let Some(children) = node.children() {
+        for child in children.nodes() {
             match child.name().value() {
-                "strategy" => {
+                "known_good" => {
                     if let Some(entry) = child.entries().first() {
                         if let Some(s) = entry.value().as_string() {
-                            cfg.strategy = StrategyKind::parse(s)?;
+                            cfg.self_heal_known_good = Some(PathBuf::from(s));
                         }
                     }
                 }
-                "restart_budget" => {
-                    cfg.restart_budget = entry_u32(child, "restart_budget")?;
-                }
-                "terminal" => {
-                    if let Some(entry) = child.entries().first() {
-                        if let Some(s) = entry.value().as_string() {
-                            cfg.terminal = TerminalPolicy::parse(s)?;
-                        }
-                    }
-                }
-                "backoff_ms" => {
-                    let ms = entry_u32(child, "backoff_ms")?;
-                    cfg.backoff = Duration::from_millis(u64::from(ms));
-                }
-                "in_process" => {
-                    cfg.in_process = entry_bool(child, "in_process")?;
+                "reexec_after_restore" => {
+                    cfg.self_heal_reexec = entry_bool(child, "reexec_after_restore")?;
                 }
                 other => {
-                    return Err(Error::Config(format!(
-                        "unknown lovelacer child node '{other}'"
-                    )));
+                    return Err(Error::Config(format!("unknown self_heal child '{other}'")));
                 }
             }
         }

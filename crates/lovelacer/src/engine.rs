@@ -2,11 +2,21 @@
 
 use crate::config::{EngineConfig, StrategyKind, TerminalPolicy, load_kdl};
 use crate::error::{Error, Result};
+use crate::self_heal::{SelfHealConfig, SelfHealReport, run_self_heal};
 use crate::strategy::{
     FaultEvent, HealContext, HealStrategy, StrategyOutcome, StrategyRegistry, SubprocessSupervisor,
 };
 use crate::unit::{UnitId, try_run_as_worker};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Parameters for [`EngineBuilder::restart_window`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestartWindowParams {
+    /// Sliding window length.
+    pub window: std::time::Duration,
+    /// Maximum restarts inside the window.
+    pub max: u32,
+}
 
 /// Outcome of a supervised unit run after heal attempts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +33,15 @@ pub enum RunOutcome {
         /// Last fault message.
         detail: String,
     },
+}
+
+/// Per-unit result from [`Engine::run_units`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitRunResult {
+    /// Unit name.
+    pub unit: String,
+    /// Outcome for that unit.
+    pub outcome: RunOutcome,
 }
 
 /// Fluent builder for [`Engine`].
@@ -73,13 +92,38 @@ impl EngineBuilder {
         self
     }
 
+    /// Configure OTP-style restart rate limiting.
+    pub fn restart_window(mut self, params: RestartWindowParams) -> Self {
+        self.config.restart_window = params.window;
+        self.config.restart_window_max = params.max;
+        self
+    }
+
+    /// Override the worker executable for subprocess supervision.
+    pub fn worker_exe(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config.worker_exe = Some(path.into());
+        self
+    }
+
+    /// Enable bootstrap self-heal against a known-good image.
+    pub fn self_heal_known_good(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config.self_heal_known_good = Some(path.into());
+        self
+    }
+
+    /// Whether to re-exec after self-heal restores the image.
+    pub fn self_heal_reexec(mut self, yes: bool) -> Self {
+        self.config.self_heal_reexec = yes;
+        self
+    }
+
     /// Load overrides from a KDL file.
     pub fn from_kdl_file(mut self, path: impl AsRef<Path>) -> Result<Self> {
         self.config = load_kdl(path)?;
         Ok(self)
     }
 
-    /// Build the engine.
+    /// Build the engine (runs configured self-heal first when enabled).
     pub fn build(self) -> Result<Engine> {
         Engine::from_config(self.config)
     }
@@ -104,20 +148,41 @@ impl Engine {
     }
 
     /// Construct from an explicit config.
+    ///
+    /// When [`EngineConfig::self_heal_known_good`] is set, runs
+    /// [`Self::self_heal`] before the engine is returned.
     pub fn from_config(config: EngineConfig) -> Result<Self> {
+        if let Some(known_good) = config.self_heal_known_good.clone() {
+            let _ = run_self_heal(SelfHealConfig {
+                known_good_path: known_good,
+                artifact_path: None,
+                expected_digest: None,
+                config_path: None,
+                expected_config_digest: None,
+                reexec_after_image_restore: config.self_heal_reexec,
+                restart_budget: config.restart_budget,
+            })?;
+        }
         let registry = StrategyRegistry::new();
-        // Eagerly validate that the selected strategy is available.
         let _ = registry.get(config.strategy)?;
-        let subprocess = if config.in_process {
+        let mut subprocess = if config.in_process {
             SubprocessSupervisor::in_process()
         } else {
             SubprocessSupervisor::new()
         };
+        subprocess.worker_exe = config.worker_exe.clone();
         Ok(Self {
             config,
             registry,
             subprocess,
         })
+    }
+
+    /// Verify/restore this process image (and optional config) using Lovelacer's
+    /// own binary-integrity strategy — self-heal of the healer.
+    pub fn self_heal(&self, cfg: SelfHealConfig) -> Result<SelfHealReport> {
+        let _ = self;
+        run_self_heal(cfg)
     }
 
     /// Load from KDL path, falling back to defaults if the path is missing when
@@ -142,11 +207,35 @@ impl Engine {
     }
 
     /// If this process is a worker child, run the unit and exit.
-    ///
-    /// Hosts should call this once at startup before other initialization that
-    /// must not run in the worker.
     pub fn enter_worker_if_needed() {
         let _ = try_run_as_worker();
+    }
+
+    /// Run several units sequentially under the same engine config.
+    ///
+    /// Hard failures (`BudgetExhausted`, I/O, …) abort the sequence. Degraded
+    /// outcomes are recorded and the sequence continues.
+    pub fn run_units(&self, names: &[&str]) -> Result<Vec<UnitRunResult>> {
+        const MAX_UNITS: usize = 256;
+        if names.len() > MAX_UNITS {
+            return Err(Error::InvalidArgument(format!(
+                "run_units supports at most {MAX_UNITS} units per call"
+            )));
+        }
+        let mut out = Vec::with_capacity(names.len());
+        let mut index = 0usize;
+        while index < names.len() {
+            let Some(name) = names.get(index) else {
+                break;
+            };
+            let outcome = self.run_unit(*name)?;
+            out.push(UnitRunResult {
+                unit: (*name).to_string(),
+                outcome,
+            });
+            index = index.saturating_add(1);
+        }
+        Ok(out)
     }
 
     /// Run a named registered unit under the configured strategy.
@@ -154,6 +243,8 @@ impl Engine {
         let unit = name.into();
         let mut ctx = HealContext::new(unit.clone(), self.config.restart_budget);
         ctx.backoff = self.config.backoff;
+        ctx.restart_window = self.config.restart_window;
+        ctx.restart_window_max = self.config.restart_window_max;
 
         let strategy: &dyn HealStrategy =
             if self.config.strategy == StrategyKind::SubprocessSupervisor {
@@ -188,7 +279,6 @@ impl Engine {
                         })?;
                         continue;
                     }
-                    // Budget exhausted — keep diagnostics without consuming another restart slot.
                     ctx.last_fault = Some(fault.clone());
                     strategy.shutdown(&mut ctx)?;
                     return self.apply_terminal(TerminalApplication {
@@ -212,8 +302,6 @@ impl Engine {
                     "lovelacer: restart budget exhausted for unit '{}': {detail}",
                     args.ctx.unit
                 );
-                // Host-supervisor terminal: process abort (no unwind). Audited exception to
-                // clippy::exit family — abort is the configured fail-safe.
                 std::process::abort();
             }
             TerminalPolicy::ReturnError => Err(Error::BudgetExhausted {

@@ -8,12 +8,14 @@
 //! 4. Run units with `lovelacer_run_unit`.
 
 #![allow(clippy::missing_safety_doc)]
+#![cfg_attr(test, allow(missing_docs))]
 
 use lovelacer::{
-    CUnitRegistration, Engine, EngineConfig, StrategyKind, TerminalPolicy, register_c_unit,
-    try_run_as_worker,
+    CUnitRegistration, Engine, EngineConfig, SelfHealConfig, StrategyKind, TerminalPolicy,
+    register_c_unit, run_self_heal, try_run_as_worker,
 };
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::path::PathBuf;
 use std::ptr;
 use std::time::Duration;
 
@@ -34,11 +36,11 @@ pub const LOVELACER_DEGRADED: c_int = 10;
 
 /// Strategy: subprocess supervisor (default).
 pub const LOVELACER_STRATEGY_SUBPROCESS: c_int = 0;
-/// Strategy: contracts recovery (stub).
+/// Strategy: contracts recovery.
 pub const LOVELACER_STRATEGY_CONTRACTS: c_int = 1;
-/// Strategy: checkpoint rollback (stub).
+/// Strategy: checkpoint rollback.
 pub const LOVELACER_STRATEGY_CHECKPOINT: c_int = 2;
-/// Strategy: binary integrity (stub).
+/// Strategy: binary integrity.
 pub const LOVELACER_STRATEGY_INTEGRITY: c_int = 3;
 
 /// Terminal: abort process (default).
@@ -101,6 +103,11 @@ fn config_from_c(c: &LovelacerConfig) -> Result<EngineConfig, c_int> {
         terminal: terminal_from_c(c.terminal).ok_or(LOVELACER_ERR)?,
         backoff: Duration::from_millis(u64::from(c.backoff_ms)),
         in_process: c.in_process != 0,
+        restart_window: Duration::ZERO,
+        restart_window_max: 0,
+        worker_exe: None,
+        self_heal_known_good: None,
+        self_heal_reexec: true,
     })
 }
 
@@ -267,5 +274,98 @@ pub unsafe extern "C" fn lovelacer_run_unit(
             LOVELACER_DEGRADED
         }
         Err(err) => map_error(err),
+    }
+}
+
+/// Run Lovelacer self-heal against `known_good_path`.
+///
+/// When `reexec` is non-zero and the image is restored, the process may be
+/// replaced and this call will not return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lovelacer_self_heal(
+    known_good_path: *const c_char,
+    reexec: c_int,
+) -> c_int {
+    if known_good_path.is_null() {
+        return LOVELACER_ERR;
+    }
+    // SAFETY: caller-provided NUL-terminated path.
+    let cstr = unsafe { CStr::from_ptr(known_good_path) };
+    let Ok(path) = cstr.to_str() else {
+        return LOVELACER_ERR;
+    };
+    if path.is_empty() || path.len() > 4096 {
+        return LOVELACER_ERR;
+    }
+    match run_self_heal(SelfHealConfig {
+        known_good_path: PathBuf::from(path),
+        artifact_path: None,
+        expected_digest: None,
+        config_path: None,
+        expected_config_digest: None,
+        reexec_after_image_restore: reexec != 0,
+        restart_budget: 3,
+    }) {
+        Ok(_) => LOVELACER_OK,
+        Err(err) => map_error(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static CALLS: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "C" fn ok_unit(_userdata: *mut c_void) -> c_int {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    #[test]
+    fn ffi_register_and_run_in_process() {
+        CALLS.store(0, Ordering::SeqCst);
+        let name = CString::new("ffi_ok").unwrap();
+        // SAFETY: static callback; null userdata is unused by ok_unit.
+        let rc = unsafe { lovelacer_register_unit(name.as_ptr(), Some(ok_unit), ptr::null_mut()) };
+        assert_eq!(rc, LOVELACER_OK);
+
+        let cfg = LovelacerConfig {
+            terminal: LOVELACER_TERMINAL_RETURN_ERROR,
+            in_process: 1,
+            ..LovelacerConfig::default()
+        };
+        // SAFETY: cfg is a valid local.
+        let engine = unsafe { lovelacer_engine_new(&cfg) };
+        assert!(!engine.is_null());
+
+        let mut restarts = 0u32;
+        // SAFETY: engine from lovelacer_engine_new; name is live CString.
+        let rc = unsafe { lovelacer_run_unit(engine, name.as_ptr(), &mut restarts) };
+        assert_eq!(rc, LOVELACER_OK);
+        assert_eq!(restarts, 0);
+        assert!(CALLS.load(Ordering::SeqCst) >= 1);
+
+        // SAFETY: matching free for engine_new.
+        unsafe { lovelacer_engine_free(engine) };
+    }
+
+    #[test]
+    fn ffi_unknown_unit_errors() {
+        let cfg = LovelacerConfig {
+            terminal: LOVELACER_TERMINAL_RETURN_ERROR,
+            in_process: 1,
+            ..LovelacerConfig::default()
+        };
+        // SAFETY: cfg is a valid local.
+        let engine = unsafe { lovelacer_engine_new(&cfg) };
+        let name = CString::new("no_such_ffi_unit").unwrap();
+        // SAFETY: engine from engine_new; name is live.
+        let rc = unsafe { lovelacer_run_unit(engine, name.as_ptr(), ptr::null_mut()) };
+        assert_eq!(rc, LOVELACER_ERR_UNKNOWN_UNIT);
+        // SAFETY: matching free.
+        unsafe { lovelacer_engine_free(engine) };
     }
 }

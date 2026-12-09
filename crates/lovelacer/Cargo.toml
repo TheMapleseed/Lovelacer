@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+repository.workspace = true
 description = "Ada-inspired configurable self-healing for Rust and C hosts"
 readme = false
 
@@ -25,6 +26,10 @@ tempfile = "3"
 [lib]
 name = "lovelacer"
 path = "src/lib.rs"
+
+[[bin]]
+name = "lovelacer_subprocess_fixture"
+path = "src/bin/subprocess_fixture.rs"
 
 [lints]
 workspace = true

@@ -34,6 +34,10 @@ rustfmt NASA baseline           Yes (``rustfmt.toml``)
 Clippy deny unwrap/panic/todo   Yes (workspace lints)
 Documented ``.rst`` indexes     Yes
 Bounded heal loop               Yes (``restart_budget + 1``)
+All four heal strategies        Yes (implemented + tested)
+Subprocess crash tests          Yes (fixture binary)
+C ABI smoke                     Yes (``examples/c_smoke`` + FFI unit tests)
+Restart window / multi-unit     Yes
 No heap on flight paths         **Deferred** — host layer uses ``String`` /
                                 maps; future ``lovelacer-core`` flight crate
 Audited ``unsafe`` only in FFI  Yes (subprocess FD + C ABI)

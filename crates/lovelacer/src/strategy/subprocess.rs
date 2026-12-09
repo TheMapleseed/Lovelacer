@@ -7,6 +7,7 @@ use crate::fault::{Fault, FaultKind};
 use crate::unit::{self, take_reported};
 use crate::{WORKER_ENV, WORKER_IPC_FD_ENV};
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -22,6 +23,8 @@ pub struct SubprocessSupervisor {
     pub in_process: bool,
     /// Kill grace period reserved for future SIGTERM→SIGKILL escalation.
     pub kill_grace: Duration,
+    /// Optional worker executable (defaults to current exe).
+    pub worker_exe: Option<PathBuf>,
 }
 
 impl SubprocessSupervisor {
@@ -30,6 +33,7 @@ impl SubprocessSupervisor {
         Self {
             in_process: false,
             kill_grace: Duration::from_millis(200),
+            worker_exe: None,
         }
     }
 
@@ -38,6 +42,7 @@ impl SubprocessSupervisor {
         Self {
             in_process: true,
             kill_grace: Duration::from_millis(200),
+            worker_exe: None,
         }
     }
 }
@@ -62,7 +67,7 @@ impl HealStrategy for SubprocessSupervisor {
             run_in_process(ctx.unit.as_str())
         } else {
             let _ = self.kill_grace;
-            run_in_subprocess(ctx.unit.as_str())
+            run_in_subprocess(ctx.unit.as_str(), self.worker_exe.as_ref())
         }
     }
 
@@ -76,8 +81,11 @@ impl HealStrategy for SubprocessSupervisor {
     }
 }
 
-fn run_in_subprocess(unit: &str) -> Result<StrategyOutcome> {
-    let exe = std::env::current_exe().map_err(Error::Io)?;
+fn run_in_subprocess(unit: &str, worker_exe: Option<&PathBuf>) -> Result<StrategyOutcome> {
+    let exe = match worker_exe {
+        Some(path) => path.clone(),
+        None => std::env::current_exe().map_err(Error::Io)?,
+    };
 
     #[cfg(unix)]
     {

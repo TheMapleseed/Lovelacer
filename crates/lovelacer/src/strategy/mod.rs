@@ -11,9 +11,10 @@ pub use contracts::ContractsRecovery;
 pub use subprocess::SubprocessSupervisor;
 
 use crate::config::StrategyKind;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::fault::Fault;
 use crate::unit::UnitId;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Per-unit heal state tracked by the policy engine.
@@ -31,6 +32,12 @@ pub struct HealContext {
     pub started_at: Instant,
     /// Optional backoff between restarts.
     pub backoff: Duration,
+    /// Sliding window length for rate-limited restarts (`Duration::ZERO` disables).
+    pub restart_window: Duration,
+    /// Max restarts allowed inside [`Self::restart_window`].
+    pub restart_window_max: u32,
+    /// Timestamps of restarts inside the active window.
+    restart_times: VecDeque<Instant>,
 }
 
 impl HealContext {
@@ -43,18 +50,49 @@ impl HealContext {
             last_fault: None,
             started_at: Instant::now(),
             backoff: Duration::from_millis(50),
+            restart_window: Duration::ZERO,
+            restart_window_max: 0,
+            restart_times: VecDeque::new(),
         }
     }
 
-    /// Whether another restart is allowed.
+    /// Whether another restart is allowed by budget and optional rate window.
     pub fn can_restart(&self) -> bool {
-        self.restart_count < self.restart_budget
+        if self.restart_count >= self.restart_budget {
+            return false;
+        }
+        if self.restart_window.is_zero() || self.restart_window_max == 0 {
+            return true;
+        }
+        let now = Instant::now();
+        let recent = self
+            .restart_times
+            .iter()
+            .filter(|stamp| now.duration_since(**stamp) <= self.restart_window)
+            .count();
+        (recent as u32) < self.restart_window_max
     }
 
     /// Record a fault and consume one restart slot.
     pub fn record_fault(&mut self, fault: Fault) {
         self.last_fault = Some(fault);
         self.restart_count = self.restart_count.saturating_add(1);
+        let now = Instant::now();
+        self.restart_times.push_back(now);
+        if !self.restart_window.is_zero() {
+            while self
+                .restart_times
+                .front()
+                .is_some_and(|stamp| now.duration_since(*stamp) > self.restart_window)
+            {
+                self.restart_times.pop_front();
+            }
+        }
+        // Bound memory even if window is large.
+        const MAX_RESTART_TIMESTAMPS: usize = 1024;
+        while self.restart_times.len() > MAX_RESTART_TIMESTAMPS {
+            self.restart_times.pop_front();
+        }
     }
 }
 
@@ -116,7 +154,7 @@ pub struct StrategyRegistry {
 }
 
 impl StrategyRegistry {
-    /// Build the default registry with the real supervisor and stubs.
+    /// Build the registry with all implemented strategies.
     pub fn new() -> Self {
         Self {
             subprocess: SubprocessSupervisor::new(),
@@ -130,36 +168,9 @@ impl StrategyRegistry {
     pub fn get(&self, kind: StrategyKind) -> Result<&dyn HealStrategy> {
         match kind {
             StrategyKind::SubprocessSupervisor => Ok(&self.subprocess),
-            StrategyKind::ContractsRecovery => {
-                if self.contracts.is_implemented() {
-                    Ok(&self.contracts)
-                } else {
-                    Err(Error::StrategyUnavailable(
-                        "contracts_recovery is stubbed in this release; configure subprocess_supervisor or wait for phase 2"
-                            .into(),
-                    ))
-                }
-            }
-            StrategyKind::CheckpointRollback => {
-                if self.checkpoint.is_implemented() {
-                    Ok(&self.checkpoint)
-                } else {
-                    Err(Error::StrategyUnavailable(
-                        "checkpoint_rollback is stubbed in this release; configure subprocess_supervisor or wait for phase 3"
-                            .into(),
-                    ))
-                }
-            }
-            StrategyKind::BinaryIntegrity => {
-                if self.integrity.is_implemented() {
-                    Ok(&self.integrity)
-                } else {
-                    Err(Error::StrategyUnavailable(
-                        "binary_integrity is stubbed in this release; configure subprocess_supervisor or wait for phase 4"
-                            .into(),
-                    ))
-                }
-            }
+            StrategyKind::ContractsRecovery => Ok(&self.contracts),
+            StrategyKind::CheckpointRollback => Ok(&self.checkpoint),
+            StrategyKind::BinaryIntegrity => Ok(&self.integrity),
         }
     }
 }

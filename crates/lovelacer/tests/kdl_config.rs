@@ -13,6 +13,8 @@ lovelacer {
     terminal "return_error"
     backoff_ms 10
     in_process #true
+    restart_window_ms 1000
+    restart_window_max 2
 }
 "#,
     )
@@ -22,6 +24,8 @@ lovelacer {
     assert_eq!(cfg.terminal, TerminalPolicy::ReturnError);
     assert_eq!(cfg.backoff.as_millis(), 10);
     assert!(cfg.in_process);
+    assert_eq!(cfg.restart_window.as_millis(), 1000);
+    assert_eq!(cfg.restart_window_max, 2);
 }
 
 #[test]
@@ -33,12 +37,18 @@ fn defaults_when_empty_doc() {
 }
 
 #[test]
-fn stubs_rejected_by_engine() {
-    let result = lovelacer::Engine::builder()
-        .strategy(StrategyKind::ContractsRecovery)
-        .build();
-    assert!(
-        matches!(result, Err(lovelacer::Error::StrategyUnavailable(_))),
-        "expected stub error, got success"
-    );
+fn all_strategies_build() {
+    for kind in [
+        StrategyKind::SubprocessSupervisor,
+        StrategyKind::ContractsRecovery,
+        StrategyKind::CheckpointRollback,
+        StrategyKind::BinaryIntegrity,
+    ] {
+        let engine = lovelacer::Engine::builder()
+            .strategy(kind)
+            .terminal(TerminalPolicy::ReturnError)
+            .in_process(true)
+            .build();
+        assert!(engine.is_ok(), "strategy {kind:?} should build");
+    }
 }

@@ -11,6 +11,14 @@ in a **subprocess**, and on fault **kill the worker and restart** until the
 restart budget is exhausted, then apply the terminal policy (default:
 **abort process**).
 
+All four heal strategies are implemented and covered by automated tests:
+subprocess supervision, contracts + recovery, checkpoint/rollback, and binary
+integrity. C hosts have a smoke harness under ``examples/c_smoke/``.
+
+**Self-heal:** Lovelacer can verify/restore its own on-disk image (and optional
+config) via ``Engine::self_heal`` / ``self_heal`` KDL — see
+`docs/self_heal.rst <docs/self_heal.rst>`_.
+
 Documentation index
 -------------------
 
@@ -22,6 +30,8 @@ GitHub rendering and reviewability.
 * `docs/architecture.rst <docs/architecture.rst>`_ — policy engine and strategies
 * `docs/compliance.rst <docs/compliance.rst>`_ — NASA / JPL space-coding compliance
 * `docs/compliance_checklist.rst <docs/compliance_checklist.rst>`_ — audit checklist
+* `docs/ada_featureset_checklist.rst <docs/ada_featureset_checklist.rst>`_ — Ada-style
+  featureset checklist (done / partial / todo) + test rig
 * `docs/api.rst <docs/api.rst>`_ — Rust and C API surface
 * `examples/lovelacer.kdl <examples/lovelacer.kdl>`_ — sample KDL configuration
 * `include/lovelacer.h <include/lovelacer.h>`_ — C ABI header
