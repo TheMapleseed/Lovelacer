@@ -19,7 +19,7 @@ Document map
 * `stress_testing.rst <stress_testing.rst>`_ — stress / soak battering rig
 * `aorte.rst <aorte.rst>`_ — AORTE / formal assurance story
 * `ravenscar.rst <ravenscar.rst>`_ — Ravenscar-profile subset notes
-* `../LICENSE-MIT <../LICENSE-MIT>`_ / `../LICENSE-APACHE <../LICENSE-APACHE>`_
+* `../LICENSE <../LICENSE>`_ — GNU GPLv3 (or later)
 * `api.rst <api.rst>`_ — Rust and C API reference (summary)
 
 Parent index: `../README.rst <../README.rst>`_

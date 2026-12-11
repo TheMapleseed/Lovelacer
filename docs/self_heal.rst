@@ -18,10 +18,16 @@ Bootstrap model
      ``*.known_good`` sibling when present)
 
 3. If the image was restored, optional **re-exec** loads the healed bytes
-   (``reexec_after_restore`` / ``LOVELACER_SELF_HEAL_REEXEC``). Coverage:
-   ``lovelacer_self_heal_reexec_fixture`` +
-   ``self_heal_reexec_loads_restored_image`` (corrupt on-disk image → restore →
-   ``exec`` → second entry prints ``reexec-ok``).
+   (``reexec_after_restore`` / ``LOVELACER_SELF_HEAL_REEXEC``). Coverage
+   (real processes, not mocks):
+
+   * ``lovelacer_self_heal_reexec_fixture`` +
+     ``self_heal_reexec_loads_restored_image`` — corrupt on-disk image →
+     restore → ``exec`` → second entry prints ``reexec-ok``.
+   * ``lovelacer_reexec_supervise_fixture`` +
+     ``self_heal_reexec_then_supervise_subprocesses`` — same restore+re-exec,
+     then the healed supervisor keeps spawning this binary as workers,
+     restarts a flaky unit twice, and prints ``reexec-supervise-ok``.
 
    On macOS, re-exec refreshes an ad-hoc code signature
    (``codesign --force -s -``) so Gatekeeper/AMFI will load the restored

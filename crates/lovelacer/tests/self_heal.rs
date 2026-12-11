@@ -525,3 +525,63 @@ fn self_heal_reexec_loads_restored_image() {
         "restored image still looks corrupt/truncated run_len={run_len}"
     );
 }
+
+/// Real-world path: restore + re-exec the supervisor, then keep restarting
+/// flaky subprocess workers to success (Unix AUTH_FD / Windows named-pipe).
+#[test]
+fn self_heal_reexec_then_supervise_subprocesses() {
+    let _lock = guard();
+    let fixture =
+        std::path::PathBuf::from(env!("CARGO_BIN_EXE_lovelacer_reexec_supervise_fixture"));
+    assert!(
+        fixture.is_file(),
+        "missing reexec-supervise fixture at {}",
+        fixture.display()
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("reexec_supervise_run");
+    let known = dir.path().join("reexec_supervise_run.known_good");
+    std::fs::copy(&fixture, &run).expect("copy run image");
+    std::fs::copy(&fixture, &known).expect("copy known-good image");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&run).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&run, perms).unwrap();
+        let mut known_perms = std::fs::metadata(&known).unwrap().permissions();
+        known_perms.set_mode(0o755);
+        std::fs::set_permissions(&known, known_perms).unwrap();
+    }
+
+    let counter = std::env::temp_dir().join("lovelacer_fixture_reexec_supervise_fail_twice");
+    let _ = std::fs::remove_file(&counter);
+
+    let output = std::process::Command::new(&run)
+        .env(lovelacer::ENV_KNOWN_GOOD, &known)
+        .env_remove("LOVELACER_REEXEC_SUPERVISE_PHASE")
+        .output()
+        .expect("spawn reexec-supervise fixture");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "reexec-supervise fixture failed status={:?} stderr={stderr}",
+        output.status.code()
+    );
+    assert!(
+        stderr.contains("reexec-supervise-ok"),
+        "expected reexec-supervise-ok after heal+reexec+worker restarts, stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("restarts=2"),
+        "expected two worker restarts after reexec, stderr={stderr}"
+    );
+    let run_len = std::fs::metadata(&run).unwrap().len();
+    assert!(
+        run_len > 64 * 1024,
+        "restored image still looks corrupt/truncated run_len={run_len}"
+    );
+}

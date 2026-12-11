@@ -39,6 +39,15 @@ Soak cases today:
 Default battery also includes subprocess soft-fault / abort / success storms
 against ``lovelacer_subprocess_fixture``.
 
+End-to-end self-heal → supervise (not in soak)
+----------------------------------------------
+
+The real-world path “restore + re-exec the supervisor, then keep restarting
+worker subprocesses” lives under ``tests/self_heal.rs``
+(``self_heal_reexec_then_supervise_subprocesses``) and is part of the default
+``cargo test -p lovelacer --test self_heal`` / workspace gate — see
+`self_heal.rst <self_heal.rst>`_ and the root ``README.rst`` testing section.
+
 Full gate
 ---------
 
@@ -46,7 +55,9 @@ Recommended local / CI sequence::
 
    cargo test -p lovelacer
    cargo test -p lovelacer --test ada_rig
+   cargo test -p lovelacer --test self_heal
    cargo test -p lovelacer --test stress_rig
+   cargo test -p lovelacer --test stress_rig -- --ignored
    cargo clippy -p lovelacer --all-targets -- -D warnings
 
 Related

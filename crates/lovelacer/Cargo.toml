@@ -40,5 +40,9 @@ path = "src/bin/subprocess_fixture.rs"
 name = "lovelacer_self_heal_reexec_fixture"
 path = "src/bin/self_heal_reexec_fixture.rs"
 
+[[bin]]
+name = "lovelacer_reexec_supervise_fixture"
+path = "src/bin/reexec_supervise_fixture.rs"
+
 [lints]
 workspace = true

@@ -109,12 +109,55 @@ Build and gate
    cargo test -p lovelacer --test ada_rig
    cargo test -p lovelacer --test self_heal
    cargo test -p lovelacer --test stress_rig
+   cargo test -p lovelacer --test stress_rig -- --ignored   # soak
    bash examples/c_smoke/run.sh
    bash examples/c_host/run.sh
 
 Profiles use ``panic = "abort"`` (Power of 10 Rule 1).
 
+Testing (real integration — not mocks)
+--------------------------------------
+
+Default ``cargo test --workspace`` runs the full battery (100+ tests). Cases
+spawn **real OS processes**, corrupt **real on-disk images**, and assert
+observable exit codes / markers. There is no fake supervisor stub for the
+default heal path.
+
+**Subprocess supervision** (``tests/subprocess_crash.rs``,
+``tests/stress_mods/subprocess.rs``)
+  Uses ``lovelacer_subprocess_fixture`` as ``worker_exe``. Soft faults, abort,
+  hang+force-kill, and restart storms are exercised against live children with
+  Unix ``AUTH_FD`` / Windows named-pipe auth.
+
+**Self-heal + re-exec** (``tests/self_heal.rs``)
+  * ``self_heal_reexec_loads_restored_image`` —
+    ``lovelacer_self_heal_reexec_fixture`` corrupts its own image, restores
+    from known-good, re-execs, prints ``reexec-ok``.
+  * ``self_heal_reexec_then_supervise_subprocesses`` — same restore+re-exec,
+    then the healed process keeps supervising flaky workers to
+    ``Success { restarts: 2 }`` and prints ``reexec-supervise-ok``. This is
+    the real-world outer path: heal yourself, then keep restarting others.
+
+**Ada featureset rig** (``tests/ada_rig.rs``)
+  Maps checklist rows to active tests (contracts, FDIR, tasking, host/C
+  surface). See `docs/ada_featureset_checklist.rst
+  <docs/ada_featureset_checklist.rst>`_.
+
+**Stress / soak** (``tests/stress_rig.rs``)
+  Default battery runs in CI. Longer soak cases are ``#[ignore]`` by design
+  (restart storm, PO contention, entry chatter, subprocess soft-fault soak);
+  force with ``--ignored``. Details:
+  `docs/stress_testing.rst <docs/stress_testing.rst>`_.
+
+**C ABI smoke**
+  ``tests/c_smoke.rs`` + ``examples/c_smoke`` / ``examples/c_host`` link the
+  real ``lovelacer-ffi`` library and run units through the C header.
+
+Honesty notes live under *Crash, hang, and “preemptive” abort* above and in
+`docs/self_heal.rst <docs/self_heal.rst>`_ / `docs/architecture.rst
+<docs/architecture.rst>`_.
+
 License
 -------
 
-MIT OR Apache-2.0 — see ``LICENSE-MIT`` and ``LICENSE-APACHE``.
+GNU General Public License v3.0 or later — see ``LICENSE``.
