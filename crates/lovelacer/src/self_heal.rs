@@ -16,16 +16,41 @@ use crate::config::{EngineConfig, StrategyKind, TerminalPolicy};
 use crate::engine::{Engine, RunOutcome};
 use crate::error::{Error, Result};
 use crate::integrity::{
-    IntegrityDigest, IntegrityPolicy, clear_integrity_policy, clear_restore_flag, digest_file,
-    last_restore_occurred, set_integrity_policy,
+    IntegrityDigest, IntegrityPolicy, artifact_is_current_exe, cache_running_image_digest,
+    clear_restore_flag, digest_file, get_integrity_policy, reseal_running_image_digest,
+    running_image_digest, set_integrity_policy,
 };
 use crate::paths::{
-    default_self_heal_path_roots, distinct_file_pair, ensure_under_roots, require_confining_root,
+    create_exclusive_regular, current_exe_path, default_self_heal_path_roots, distinct_file_pair,
+    ensure_under_roots, open_existing_regular, reject_symlink, require_confining_root,
     require_confining_roots, require_existing_file,
 };
 use crate::unit::register_unit;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Set when a restore requires re-exec that has not replaced this process.
+static REEXEC_PENDING: AtomicBool = AtomicBool::new(false);
+/// True only when the process image, not a config sibling, was restored.
+static IMAGE_RESTORED: AtomicBool = AtomicBool::new(false);
+/// Serializes self-heal so concurrent restores cannot swap global policy.
+static SELF_HEAL_LOCK: Mutex<()> = Mutex::new(());
+/// Image pair and digest that the pending re-exec is allowed to load.
+static REEXEC_STATE: Mutex<Option<PendingReexec>> = Mutex::new(None);
+
+struct PendingReexec {
+    digest: IntegrityDigest,
+    known_good: PathBuf,
+    artifact: PathBuf,
+}
+
+struct RememberReexecParams<'a> {
+    digest: IntegrityDigest,
+    known_good: &'a Path,
+    artifact: &'a Path,
+}
 
 /// Internal unit: on-disk process / library image integrity.
 pub const SELF_IMAGE_UNIT: &str = "lovelacer.self_image";
@@ -55,7 +80,7 @@ pub const ENV_ALLOW_UNRESTRICTED_PATHS: &str = "LOVELACER_ALLOW_UNRESTRICTED_PAT
 
 /// Whether the last self-heal restore rewrote the image.
 pub fn image_was_restored() -> bool {
-    last_restore_occurred()
+    IMAGE_RESTORED.load(Ordering::SeqCst)
 }
 
 /// Configuration for Lovelacer self-heal bootstrap.
@@ -95,6 +120,7 @@ impl SelfHealConfig {
     /// when the known-good is not an exe sibling, re-exec requires an explicit
     /// [`ENV_SELF_HEAL_REEXEC`] opt-in.
     pub fn from_env() -> Result<Self> {
+        cache_running_image_digest();
         let known = std::env::var(ENV_KNOWN_GOOD).map_err(|_| {
             Error::InvalidArgument(format!(
                 "self-heal requires {ENV_KNOWN_GOOD} or an explicit SelfHealConfig"
@@ -106,7 +132,7 @@ impl SelfHealConfig {
         let known_good_path = PathBuf::from(known);
         let allowed_path_roots = roots_from_env()?;
         let unrestricted = allowed_path_roots.is_empty();
-        let sibling = known_good_is_exe_sibling(&known_good_path)?;
+        let sibling = known_good_is_exe_sibling(&known_good_path);
         let reexec = match std::env::var(ENV_SELF_HEAL_REEXEC) {
             Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
             // Confined + exe-sibling: reexec on. Otherwise require explicit env.
@@ -179,11 +205,30 @@ fn integrity_engine(budget: u32) -> Result<Engine> {
     })
 }
 
-fn seal_image_digest(cfg: &SelfHealConfig) -> Result<IntegrityDigest> {
+fn seal_image_digest(cfg: &SelfHealConfig, artifact: &Path) -> Result<IntegrityDigest> {
     if let Some(d) = cfg.expected_digest {
         return Ok(d);
     }
-    digest_file(&cfg.known_good_path)
+    let known = digest_file(&cfg.known_good_path)?;
+    let current = artifact_is_current_exe(artifact);
+    if cfg.reexec_after_image_restore && !current {
+        return Err(Error::InvalidArgument(
+            "unpinned re-exec requires the artifact to be the current executable".into(),
+        ));
+    }
+    if current {
+        // Unpinned bootstrap must not treat an attacker-chosen known-good as
+        // authority over the image this process is already running.
+        let running = running_image_digest()?;
+        if known != running {
+            return Err(Error::InvalidArgument(format!(
+                "known-good digest does not match the running image: {}",
+                cfg.known_good_path.display()
+            )));
+        }
+        return Ok(running);
+    }
+    Ok(known)
 }
 
 /// Run Lovelacer self-heal: verify/restore own image (and optional config).
@@ -192,7 +237,15 @@ fn seal_image_digest(cfg: &SelfHealConfig) -> Result<IntegrityDigest> {
 /// function replaces the current process via `exec` (Unix) or spawns + exits
 /// (non-Unix).
 pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
+    let _heal_guard = SELF_HEAL_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache_running_image_digest();
     clear_restore_flag();
+    IMAGE_RESTORED.store(false, Ordering::SeqCst);
+    let _policy_guard = IntegrityPolicyRestore {
+        previous: get_integrity_policy(),
+    };
     require_confining_roots(&cfg.allowed_path_roots)?;
 
     ensure_under_roots(&cfg.known_good_path, &cfg.allowed_path_roots)?;
@@ -205,36 +258,66 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
         }
         other => other,
     })?;
-    let expected = seal_image_digest(&SelfHealConfig {
-        known_good_path: known_good.clone(),
-        ..cfg.clone()
-    })?;
-    // Seal must match the known-good we will restore from (no drift at start).
-    let sealed_now = digest_file(&known_good)?;
-    if sealed_now != expected {
-        return Err(Error::InvalidArgument(format!(
-            "known-good digest does not match expected seal: {}",
-            known_good.display()
-        )));
-    }
     let artifact_raw = cfg
         .artifact_path
         .clone()
-        .map_or_else(|| std::env::current_exe().map_err(Error::Io), Ok)?;
+        .map_or_else(current_exe_path, Ok)?;
     ensure_under_roots(&artifact_raw, &cfg.allowed_path_roots)?;
     let (known_good, artifact) = distinct_file_pair(&known_good, &artifact_raw)?;
+    let sealed_now = digest_file(&known_good)?;
+    let expected = match pending_reexec_for_pair(&known_good, &artifact) {
+        // A prior restore of this same pair already authenticated the image;
+        // macOS resign may have changed the bytes, so a caller pin from
+        // before that resign must not block the pending re-exec retry.
+        Some(pending) if sealed_now == pending => pending,
+        Some(_) => {
+            return Err(Error::Internal(
+                "pending re-exec known-good digest changed; refusing to reseal".into(),
+            ));
+        }
+        None => {
+            let pinned = seal_image_digest(
+                &SelfHealConfig {
+                    known_good_path: known_good.clone(),
+                    ..cfg.clone()
+                },
+                &artifact,
+            )?;
+            // Seal must match the known-good we will restore from (no drift at start).
+            if sealed_now != pinned {
+                return Err(Error::InvalidArgument(format!(
+                    "known-good digest does not match expected seal: {}",
+                    known_good.display()
+                )));
+            }
+            pinned
+        }
+    };
 
     set_integrity_policy(IntegrityPolicy {
-        artifact_path: Some(artifact),
+        artifact_path: Some(artifact.clone()),
         known_good_path: Some(known_good.clone()),
         expected_digest: Some(expected),
         allowed_path_roots: cfg.allowed_path_roots.clone(),
     });
 
     register_unit(SELF_IMAGE_UNIT, self_image_unit);
+    let artifact_before = digest_file(&artifact).ok();
     let image_engine = integrity_engine(cfg.restart_budget)?;
     let image = image_engine.run_unit(SELF_IMAGE_UNIT)?;
-    let image_restored = last_restore_occurred();
+    let artifact_after = digest_file(&artifact)?;
+    let image_restored = artifact_before != Some(artifact_after) && artifact_after == expected;
+    IMAGE_RESTORED.store(image_restored, Ordering::SeqCst);
+    if image_restored && cfg.reexec_after_image_restore {
+        // Record the retry before config heal or resign prepare can fail.
+        // Otherwise the next call sees a matching on-disk image and skips
+        // re-exec while the old in-memory image is still running.
+        remember_reexec_pending(RememberReexecParams {
+            digest: expected,
+            known_good: &known_good,
+            artifact: &artifact,
+        });
+    }
 
     let config_outcome = if let Some(config_path) = cfg.config_path.clone() {
         // Known-good for config: prefer ``path.known_good`` sibling.
@@ -245,6 +328,11 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
             .unwrap_or_default();
         good_name.push(".known_good");
         good_cfg.set_file_name(good_name);
+
+        // Confine both paths before any digest/open so an untrusted config
+        // path cannot hash a sibling outside allowed_path_roots.
+        ensure_under_roots(&config_path, &cfg.allowed_path_roots)?;
+        ensure_under_roots(&good_cfg, &cfg.allowed_path_roots)?;
 
         let expected_cfg = match cfg.expected_config_digest {
             Some(d) => d,
@@ -269,7 +357,6 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
             None
         };
 
-        ensure_under_roots(&config_path, &cfg.allowed_path_roots)?;
         set_integrity_policy(IntegrityPolicy {
             artifact_path: Some(config_path),
             known_good_path: known_good_cfg,
@@ -283,9 +370,8 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
         None
     };
 
-    clear_integrity_policy();
-
-    let reexec_requested = image_restored && cfg.reexec_after_image_restore;
+    let pending_here = pending_reexec_for_pair(&known_good, &artifact).is_some();
+    let reexec_requested = (image_restored || pending_here) && cfg.reexec_after_image_restore;
     let report = SelfHealReport {
         image,
         config: config_outcome,
@@ -294,22 +380,76 @@ pub fn run_self_heal(cfg: SelfHealConfig) -> Result<SelfHealReport> {
     };
 
     if reexec_requested {
-        reexec_current_process()?;
+        // Refresh local signature (macOS) then keep known-good in lockstep if
+        // that refresh changed image bytes — otherwise the next bootstrap
+        // digest check would restore + re-exec forever.
+        let published = prepare_restored_image_for_reexec(PrepareReexecParams {
+            artifact: &artifact,
+            known_good: &known_good,
+            expected,
+        })?;
+        remember_reexec_pending(RememberReexecParams {
+            digest: published,
+            known_good: &known_good,
+            artifact: &artifact,
+        });
+        reexec_current_process(&artifact)?;
+        clear_reexec_pending();
     }
 
     Ok(report)
 }
 
+fn remember_reexec_pending(params: RememberReexecParams<'_>) {
+    let mut slot = REEXEC_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Some(PendingReexec {
+        digest: params.digest,
+        known_good: params.known_good.to_path_buf(),
+        artifact: params.artifact.to_path_buf(),
+    });
+    REEXEC_PENDING.store(true, Ordering::SeqCst);
+}
+
+fn pending_reexec_for_pair(known_good: &Path, artifact: &Path) -> Option<IntegrityDigest> {
+    if !REEXEC_PENDING.load(Ordering::SeqCst) {
+        return None;
+    }
+    let slot = REEXEC_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let pending = slot.as_ref()?;
+    if pending.known_good == known_good && pending.artifact == artifact {
+        Some(pending.digest)
+    } else {
+        None
+    }
+}
+
+fn clear_reexec_pending() {
+    REEXEC_PENDING.store(false, Ordering::SeqCst);
+    let mut slot = REEXEC_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = None;
+}
+
 /// True when `known_good` shares a confining parent directory with the current exe.
-fn known_good_is_exe_sibling(known_good: &Path) -> Result<bool> {
-    let Some(known_parent) = crate::paths::confining_parent_of(known_good)? else {
-        return Ok(false);
+///
+/// Classification failure only disables the default re-exec choice; it does not
+/// abort env bootstrap.
+fn known_good_is_exe_sibling(known_good: &Path) -> bool {
+    let Ok(Some(known_parent)) = crate::paths::confining_parent_of(known_good) else {
+        return false;
     };
-    let exe = std::env::current_exe().map_err(Error::Io)?;
-    let Some(exe_parent) = crate::paths::confining_parent_of(&exe)? else {
-        return Ok(false);
+    let Ok(exe) = current_exe_path() else {
+        return false;
     };
-    Ok(known_parent == exe_parent)
+    let Ok(Some(exe_parent)) = crate::paths::confining_parent_of(&exe) else {
+        return false;
+    };
+    known_parent == exe_parent
 }
 
 fn roots_from_env() -> Result<Vec<PathBuf>> {
@@ -340,11 +480,259 @@ fn roots_from_env() -> Result<Vec<PathBuf>> {
     default_self_heal_path_roots()
 }
 
-fn reexec_current_process() -> Result<()> {
-    let exe = std::env::current_exe().map_err(Error::Io)?;
-    // Platform gate only: some hosts refuse to exec a rewritten image without
-    // a local signature refresh. No-op on Linux/Windows/BSD.
-    refresh_executable_signature_if_required(&exe)?;
+/// After restore: authenticate both images against the sealed digest, re-sign a
+/// private snapshot, then publish those bytes to the artifact and known-good.
+///
+/// The live artifact is never treated as authoritative. A post-restore rewrite
+/// that no longer matches `expected` fails closed instead of resealing
+/// known-good from untrusted bytes. macOS ad-hoc `codesign` is not
+/// deterministic across files, so lockstep publishes the same signed snapshot
+/// to both paths. Callers that pin `expected_digest` must reseal after that
+/// local resign; Engine/FFI/env bootstrap leave the pin unset and reseal from
+/// the updated known-good.
+struct PrepareReexecParams<'a> {
+    artifact: &'a Path,
+    known_good: &'a Path,
+    expected: IntegrityDigest,
+}
+
+fn prepare_restored_image_for_reexec(params: PrepareReexecParams<'_>) -> Result<IntegrityDigest> {
+    let PrepareReexecParams {
+        artifact,
+        known_good,
+        expected,
+    } = params;
+    reject_symlink(artifact)?;
+    reject_symlink(known_good)?;
+    if digest_file(artifact)? != expected || digest_file(known_good)? != expected {
+        return Err(Error::Internal(format!(
+            "refusing re-exec prepare: restored image is not the sealed digest ({})",
+            artifact.display()
+        )));
+    }
+
+    let stage = resign_sidecar(artifact, "stage")?;
+    if let Err(err) = copy_regular_file(artifact, &stage) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(err);
+    }
+    if digest_file(&stage)? != expected {
+        let _ = std::fs::remove_file(&stage);
+        return Err(Error::Internal(format!(
+            "re-exec stage digest mismatch: {}",
+            artifact.display()
+        )));
+    }
+    if let Err(err) = refresh_executable_signature_if_required(&stage) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(err);
+    }
+    let signed = digest_file(&stage)?;
+    if signed == expected {
+        let _ = std::fs::remove_file(&stage);
+        if digest_file(artifact)? != expected || digest_file(known_good)? != expected {
+            return Err(Error::Internal(
+                "restored image drifted before re-exec".into(),
+            ));
+        }
+        return Ok(expected);
+    }
+
+    // Local resign changed the snapshot. known-good must still be the sealed
+    // image before that snapshot is published onto it.
+    if digest_file(known_good)? != expected {
+        let _ = std::fs::remove_file(&stage);
+        return Err(Error::Internal(format!(
+            "known-good digest drift before resign publish: {}",
+            known_good.display()
+        )));
+    }
+    let backup = resign_sidecar(known_good, "bak")?;
+    if let Err(err) = copy_regular_file(known_good, &backup) {
+        let _ = std::fs::remove_file(&stage);
+        let _ = std::fs::remove_file(&backup);
+        return Err(err);
+    }
+    if digest_file(&backup)? != expected {
+        let _ = std::fs::remove_file(&stage);
+        let _ = std::fs::remove_file(&backup);
+        return Err(Error::Internal(format!(
+            "known-good backup digest mismatch: {}",
+            known_good.display()
+        )));
+    }
+    // Publish the runnable artifact first so a later known-good failure can
+    // roll the sealed recovery image back from `backup`.
+    if let Err(err) = publish_signed_image(PublishSignedParams {
+        stage: &stage,
+        dest: artifact,
+        signed,
+    }) {
+        let _ = std::fs::remove_file(&stage);
+        let _ = std::fs::remove_file(&backup);
+        return Err(err);
+    }
+    if let Err(err) = publish_signed_image(PublishSignedParams {
+        stage: &stage,
+        dest: known_good,
+        signed,
+    }) {
+        let _ = replace_published_file(&backup, known_good);
+        let _ = restore_artifact_from_known_good(known_good, artifact);
+        let _ = std::fs::remove_file(&stage);
+        return Err(err);
+    }
+    let _ = std::fs::remove_file(&stage);
+    if digest_file(artifact)? != signed || digest_file(known_good)? != signed {
+        if replace_published_file(&backup, known_good).is_err() {
+            return Err(Error::Internal(format!(
+                "signed image publish digest mismatch; sealed backup retained at {}",
+                backup.display()
+            )));
+        }
+        let _ = restore_artifact_from_known_good(known_good, artifact);
+        return Err(Error::Internal(
+            "signed image publish digest mismatch".into(),
+        ));
+    }
+    let _ = std::fs::remove_file(&backup);
+    reseal_running_image_digest(signed);
+    Ok(signed)
+}
+
+fn restore_artifact_from_known_good(known_good: &Path, artifact: &Path) -> Result<()> {
+    let tmp = resign_sidecar(artifact, "rollback")?;
+    if let Err(err) = copy_regular_file(known_good, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = replace_published_file(&tmp, artifact) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn copy_regular_file(from: &Path, to: &Path) -> Result<()> {
+    let mut out = create_exclusive_regular(to)?;
+    let mut input = open_existing_regular(from)?;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = std::io::Read::read(&mut input, &mut buf).map_err(Error::Io)?;
+        if n == 0 {
+            break;
+        }
+        std::io::Write::write_all(&mut out, &buf[..n]).map_err(Error::Io)?;
+    }
+    std::io::Write::flush(&mut out).map_err(Error::Io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(from)
+            .map(|m| m.permissions().mode())
+            .unwrap_or(0o755);
+        let _ = std::fs::set_permissions(to, std::fs::Permissions::from_mode(mode));
+    }
+    Ok(())
+}
+
+struct PublishSignedParams<'a> {
+    stage: &'a Path,
+    dest: &'a Path,
+    signed: IntegrityDigest,
+}
+
+fn publish_signed_image(params: PublishSignedParams<'_>) -> Result<()> {
+    let PublishSignedParams {
+        stage,
+        dest,
+        signed,
+    } = params;
+    reject_symlink(dest)?;
+    let tmp = resign_sidecar(dest, "publish")?;
+    if let Err(err) = copy_regular_file(stage, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if digest_file(&tmp)? != signed {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Internal(format!(
+            "signed image stage digest mismatch: {}",
+            dest.display()
+        )));
+    }
+    if let Err(err) = replace_published_file(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if digest_file(dest)? != signed {
+        return Err(Error::Internal(format!(
+            "signed image publish digest mismatch: {}",
+            dest.display()
+        )));
+    }
+    Ok(())
+}
+
+fn replace_published_file(tmp: &Path, dest: &Path) -> Result<()> {
+    reject_symlink(dest)?;
+    let bak = resign_sidecar(dest, "swap")?;
+    let had_dest = dest.exists();
+    if had_dest {
+        std::fs::rename(dest, &bak).map_err(Error::Io)?;
+    }
+    if let Err(err) = std::fs::rename(tmp, dest) {
+        if had_dest {
+            let _ = std::fs::rename(&bak, dest);
+        }
+        return Err(Error::Io(err));
+    }
+    if had_dest {
+        let _ = std::fs::remove_file(&bak);
+    }
+    Ok(())
+}
+
+fn resign_sidecar(path: &Path, tag: &str) -> Result<PathBuf> {
+    let mut rand = [0u8; 8];
+    getrandom::getrandom(&mut rand)
+        .map_err(|err| Error::Io(std::io::Error::other(format!("getrandom failed: {err}"))))?;
+    let mut hex = String::with_capacity(16);
+    let mut index = 0usize;
+    while index < rand.len() {
+        let Some(byte) = rand.get(index) else {
+            break;
+        };
+        index = index.saturating_add(1);
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    let mut name = path
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
+    name.push(format!(".resign.{tag}.{hex}"));
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(name))
+}
+
+struct IntegrityPolicyRestore {
+    previous: IntegrityPolicy,
+}
+
+impl Drop for IntegrityPolicyRestore {
+    fn drop(&mut self) {
+        set_integrity_policy(self.previous.clone());
+    }
+}
+
+fn reexec_current_process(artifact: &Path) -> Result<()> {
+    if !artifact.exists() {
+        return Err(Error::Internal(format!(
+            "refusing re-exec: restored artifact is missing ({})",
+            artifact.display()
+        )));
+    }
+    let exe = artifact.to_path_buf();
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
 
     #[cfg(unix)]
@@ -389,7 +777,20 @@ fn refresh_executable_signature_if_required(path: &Path) -> Result<()> {
             .status()
             .map_err(Error::Io)?;
         if !status.success() {
-            // Unsigned / non-Mach-O fixtures: plain ad-hoc is enough to exec.
+            // A previously signed image must keep identifier/entitlements/runtime.
+            // Plain ad-hoc is only for unsigned or non-Mach-O fixtures.
+            let signed = std::process::Command::new("/usr/bin/codesign")
+                .args(["-dv", "--"])
+                .arg(path)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if signed {
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "codesign refresh failed to preserve signature metadata for {}",
+                    path.display()
+                ))));
+            }
             let retry = std::process::Command::new("/usr/bin/codesign")
                 .args(["--force", "--sign", "-", "--"])
                 .arg(path)

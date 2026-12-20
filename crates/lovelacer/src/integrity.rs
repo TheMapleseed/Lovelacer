@@ -8,10 +8,13 @@ use crate::paths::{
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+/// Digest of the image this process started from, captured on first use.
+static RUNNING_IMAGE_DIGEST: OnceLock<IntegrityDigest> = OnceLock::new();
 
 static LAST_RESTORE: AtomicBool = AtomicBool::new(false);
 
@@ -144,7 +147,14 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 
 /// SHA-256 a file, rejecting oversized artifacts and final-component symlinks.
 pub fn digest_file(path: &Path) -> Result<IntegrityDigest> {
-    let mut file = open_existing_regular(path)?;
+    let file = open_existing_regular(path)?;
+    digest_reader(file)
+}
+
+fn digest_reader(mut file: fs::File) -> Result<IntegrityDigest> {
+    // `File::try_clone` shares the descriptor offset. Always hash from byte 0
+    // so a retained running-image handle can be re-read after the first pass.
+    file.seek(SeekFrom::Start(0)).map_err(Error::Io)?;
     let meta = file.metadata().map_err(Error::Io)?;
     let len = meta.len();
     if len > MAX_INTEGRITY_BYTES as u64 {
@@ -174,13 +184,103 @@ pub fn digest_file(path: &Path) -> Result<IntegrityDigest> {
     Ok(IntegrityDigest { bytes: arr })
 }
 
+/// Capture the running image digest before on-disk replacement can hide it.
+///
+/// Call this during process startup, before any self-heal of a possibly
+/// replaced executable path. Engine construction and env self-heal also
+/// capture the digest on first use.
+pub fn cache_running_image_digest() {
+    let _ = running_image_digest();
+}
+
+/// Digest of the process image that is actually executing.
+pub(crate) fn running_image_digest() -> Result<IntegrityDigest> {
+    if let Some(digest) = RUNNING_IMAGE_DIGEST.get() {
+        return Ok(*digest);
+    }
+    let digest = hash_running_image()?;
+    Ok(*RUNNING_IMAGE_DIGEST.get_or_init(|| digest))
+}
+
+/// Update the cached running-image digest after a local resign republish.
+pub(crate) fn reseal_running_image_digest(digest: IntegrityDigest) {
+    *resealed_running_digest()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(digest);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn running_image_file() -> &'static Mutex<Option<fs::File>> {
+    static SLOT: OnceLock<Mutex<Option<fs::File>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn resealed_running_digest() -> &'static Mutex<Option<IntegrityDigest>> {
+    static SLOT: OnceLock<Mutex<Option<IntegrityDigest>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Running-image digest, preferring a post-resign reseal when present.
+pub(crate) fn current_running_image_digest() -> Result<IntegrityDigest> {
+    if let Some(digest) = *resealed_running_digest()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
+        return Ok(digest);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        if let Some(file) = running_image_file()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|file| file.try_clone().ok())
+        {
+            return digest_reader(file);
+        }
+    }
+    running_image_digest()
+}
+
+fn hash_running_image() -> Result<IntegrityDigest> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // `/proc/self/exe` is the mapped image even after the path is replaced.
+        let file = fs::File::open("/proc/self/exe").map_err(Error::Io)?;
+        digest_reader(file)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        // Non-Linux hosts have no `/proc/self/exe`. Open the launch path once
+        // and keep that descriptor so a later rename cannot change an already
+        // captured digest.
+        let exe = std::env::current_exe().map_err(Error::Io)?;
+        let file = fs::File::open(&exe).map_err(Error::Io)?;
+        let kept = file.try_clone().map_err(Error::Io)?;
+        *running_image_file()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(kept);
+        digest_reader(file)
+    }
+}
+
+/// True when `artifact` is the current process executable path.
+pub(crate) fn artifact_is_current_exe(artifact: &Path) -> bool {
+    let Ok(exe) = crate::paths::current_exe_path() else {
+        return false;
+    };
+    let artifact_canon = fs::canonicalize(artifact).unwrap_or_else(|_| artifact.to_path_buf());
+    let exe_canon = fs::canonicalize(&exe).unwrap_or(exe);
+    artifact_canon == exe_canon
+}
+
 /// Resolve the artifact path (configured or current exe).
 pub fn resolve_artifact_path() -> Result<PathBuf> {
     let policy = get_integrity_policy();
     if let Some(path) = policy.artifact_path {
         return Ok(path);
     }
-    std::env::current_exe().map_err(Error::Io)
+    crate::paths::current_exe_path()
 }
 
 /// Capture expected digest if not already set.

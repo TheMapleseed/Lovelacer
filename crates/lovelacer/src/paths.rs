@@ -179,11 +179,17 @@ pub fn reject_world_writable_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Maximum ancestor steps when validating a confining path root (Power of 10).
+///
+/// The walk must reach the filesystem root. Hitting this bound first fails
+/// closed so a deep tree cannot hide a world-writable ancestor.
+pub const MAX_PATH_ANCESTOR_WALK: u32 = 256;
+
 /// Reject when any existing ancestor directory is world/everyone-writable.
 pub fn reject_world_writable_ancestor_chain(path: &Path) -> Result<()> {
     let mut cur = path.to_path_buf();
     let mut steps = 0u32;
-    while steps < 64 {
+    while steps < MAX_PATH_ANCESTOR_WALK {
         steps = steps.saturating_add(1);
         if cur.exists() && dir_is_broadly_writable(&cur)? {
             return Err(Error::InvalidArgument(format!(
@@ -193,17 +199,20 @@ pub fn reject_world_writable_ancestor_chain(path: &Path) -> Result<()> {
             )));
         }
         if is_filesystem_root(&cur) {
-            break;
+            return Ok(());
         }
         let Some(parent) = cur.parent() else {
-            break;
+            return Ok(());
         };
         if parent.as_os_str().is_empty() || parent == cur.as_path() {
-            break;
+            return Ok(());
         }
         cur = parent.to_path_buf();
     }
-    Ok(())
+    Err(Error::InvalidArgument(format!(
+        "allowed_path_root ancestor walk exceeded {MAX_PATH_ANCESTOR_WALK} steps: {}",
+        path.display()
+    )))
 }
 
 #[cfg(windows)]
@@ -307,10 +316,7 @@ fn windows_dir_broadly_writable(path: &Path) -> Result<bool> {
             break;
         };
         index = index.saturating_add(1);
-        let sid_wide: Vec<u16> = sid_str
-            .encode_utf16()
-            .chain(core::iter::once(0))
-            .collect();
+        let sid_wide: Vec<u16> = sid_str.encode_utf16().chain(core::iter::once(0)).collect();
         let mut sid: *mut core::ffi::c_void = std::ptr::null_mut();
         // SAFETY: ConvertStringSidToSidW for a well-known SID string.
         let ok = unsafe { ConvertStringSidToSidW(sid_wide.as_ptr(), &mut sid) };
@@ -358,10 +364,7 @@ pub fn confining_parent_of(path: &Path) -> Result<Option<PathBuf>> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| {
-            Error::InvalidArgument(format!(
-                "path has no parent directory: {}",
-                path.display()
-            ))
+            Error::InvalidArgument(format!("path has no parent directory: {}", path.display()))
         })?;
     if !parent.is_absolute() {
         return Ok(None);
@@ -445,9 +448,29 @@ pub fn ensure_under_roots(path: &Path, roots: &[PathBuf]) -> Result<()> {
     )))
 }
 
+/// Resolve the running image path, including a Linux restore that replaced the
+/// on-disk file while `/proc/self/exe` still names the deleted inode.
+pub fn current_exe_path() -> Result<PathBuf> {
+    let exe = std::env::current_exe().map_err(Error::Io)?;
+    if exe.exists() {
+        return Ok(exe);
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let text = exe.to_string_lossy();
+        if let Some(stripped) = text.strip_suffix(" (deleted)") {
+            let restored = PathBuf::from(stripped);
+            if restored.exists() {
+                return Ok(restored);
+            }
+        }
+    }
+    Ok(exe)
+}
+
 /// Default self-heal confinement: parent directory of the current executable.
 pub fn default_self_heal_path_roots() -> Result<Vec<PathBuf>> {
-    let exe = std::env::current_exe().map_err(Error::Io)?;
+    let exe = current_exe_path()?;
     let parent = exe.parent().ok_or_else(|| {
         Error::InvalidArgument(format!(
             "current executable has no parent directory: {}",
@@ -486,26 +509,19 @@ pub fn require_worker_exe(path: &Path) -> Result<PathBuf> {
 /// Open an existing path for reading without following a final-component symlink.
 ///
 /// On Unix the FD is opened with `O_NOFOLLOW` and re-checked as a regular file
-/// via `fstat`, closing the reject-then-open TOCTOU window.
+/// via the opened file metadata, closing the reject-then-open TOCTOU window.
 pub fn open_existing_regular(path: &Path) -> Result<fs::File> {
     reject_symlink(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::io::AsRawFd;
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(Error::Io)?;
-        // SAFETY: zeroed stat for fstat on the FD we just opened.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: fstat on a live FD owned by `file`.
-        let rc = unsafe { libc::fstat(file.as_raw_fd(), &mut st) };
-        if rc != 0 {
-            return Err(Error::Io(std::io::Error::last_os_error()));
-        }
-        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        let meta = file.metadata().map_err(Error::Io)?;
+        if !meta.file_type().is_file() {
             return Err(Error::InvalidArgument(format!(
                 "path is not a regular file: {}",
                 path.display()

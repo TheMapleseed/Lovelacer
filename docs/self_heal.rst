@@ -11,7 +11,14 @@ Bootstrap model
    KDL ``self_heal { known_good "..." }``).
 2. On engine construction (or ``Engine::self_heal`` / ``run_self_heal``),
    Lovelacer runs its **own** ``binary_integrity`` strategy against internal
-   units:
+   units. When ``expected_digest`` is unset and the artifact is the current
+   executable, the known-good file must match the running image digest;
+   a replaced known-good cannot authorize restore+re-exec of a different
+   binary. On Linux and Android the running-image digest is taken from
+   ``/proc/self/exe``, which stays tied to the mapped inode after the
+   launch path is replaced. Other hosts pin the launch-path descriptor on
+   first cache and re-read that handle from the start. Unpinned re-exec is
+   refused when ``artifact`` is not the current executable:
 
    * ``lovelacer.self_image`` — process / library image on disk
    * ``lovelacer.self_config`` — optional config file (restore from
@@ -31,7 +38,17 @@ Bootstrap model
 
    On macOS, re-exec refreshes an ad-hoc code signature
    (``codesign --force -s -``) so Gatekeeper/AMFI will load the restored
-   image. Restores use temp+rename to avoid ``ETXTBSY`` on mapped executables.
+   image. After both files still match the sealed digest, the signed
+   snapshot is published to the artifact and known-good together so the
+   next bootstrap does not restore and re-exec in a loop. Callers that pin
+   ``expected_digest`` should reseal from the updated known-good after that
+   local resign.    If restore succeeds and a later config heal, resign prepare, or re-exec
+   fails, the next ``run_self_heal`` retries re-exec even when the on-disk
+   pair already matches, so a healed disk image is not left running under
+   the old in-memory process. After a macOS resign changes the digest, that
+   retry accepts the published known-good digest for the pending re-exec
+   instead of a caller pin from before the resign. Restores use temp+rename to avoid ``ETXTBSY`` on mapped
+   executables.
 
 Self-checks
 -----------

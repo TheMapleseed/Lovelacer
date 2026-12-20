@@ -451,6 +451,7 @@ pub unsafe extern "C" fn lovelacer_self_heal_ex(params: *const LovelacerSelfHeal
     if params.is_null() {
         return LOVELACER_ERR;
     }
+    lovelacer::cache_running_image_digest();
     // SAFETY: caller-provided params struct.
     let params = unsafe { &*params };
     let known_good = match required_c_path(params.known_good_path) {

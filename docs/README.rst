@@ -11,6 +11,7 @@ Document map
 
 * `getting_started.rst <getting_started.rst>`_ — install, register units, run
 * `architecture.rst <architecture.rst>`_ — engine, strategies, IPC, C FFI
+* `architecture.png <architecture.png>`_ — architecture diagram (also at the top of the project README)
 * `compliance.rst <compliance.rst>`_ — NASA/JPL Power of 10 alignment
 * `compliance_checklist.rst <compliance_checklist.rst>`_ — release audit list
 * `self_heal.rst <self_heal.rst>`_ — healer heals itself (bootstrap model)

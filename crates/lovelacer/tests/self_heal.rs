@@ -6,10 +6,10 @@
 
 use lovelacer::{
     Engine, RunOutcome, SELF_CONFIG_UNIT, SELF_IMAGE_UNIT, SelfCheckConfig, SelfHealConfig,
-    TerminalPolicy, clear_fault_history, clear_integrity_policy, clear_restore_flag,
-    clear_self_health_monitors, fault_history, image_was_restored, install_self_health_monitors,
-    load_kdl_str, path_matches_digest, reset_and_self_check, run_self_checks, run_self_heal,
-    seal_bytes, sweep_self_health,
+    TerminalPolicy, cache_running_image_digest, clear_fault_history, clear_integrity_policy,
+    clear_restore_flag, clear_self_health_monitors, fault_history, image_was_restored,
+    install_self_health_monitors, load_kdl_str, path_matches_digest, reset_and_self_check,
+    run_self_checks, run_self_heal, seal_bytes, sweep_self_health,
 };
 use std::sync::Mutex;
 use std::time::Duration;
@@ -20,6 +20,14 @@ fn guard() -> std::sync::MutexGuard<'static, ()> {
     SELF_HEAL_TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn confined_tempdir() -> tempfile::TempDir {
+    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("lovelacer-self-heal-tmp");
+    std::fs::create_dir_all(&base).unwrap();
+    tempfile::tempdir_in(base).unwrap()
 }
 
 fn write_pair(
@@ -41,7 +49,7 @@ fn self_heal_restores_corrupted_image() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(
         dir.path(),
         "self_image.bin",
@@ -74,7 +82,7 @@ fn self_heal_clean_image_no_restore() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(dir.path(), "clean.bin", b"CLEAN-IMAGE", None);
 
     let report = run_self_heal(SelfHealConfig {
@@ -99,7 +107,7 @@ fn self_heal_restores_config_sibling() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (image, image_good) = write_pair(dir.path(), "img.bin", b"IMG", None);
 
     let cfg = dir.path().join("lovelacer.kdl");
@@ -135,7 +143,7 @@ fn self_heal_image_and_config_both_corrupt() {
     clear_restore_flag();
     clear_fault_history();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (image, image_good) = write_pair(dir.path(), "both.bin", b"HEALER-OK", Some(b"HEALER-BAD"));
     let cfg = dir.path().join("app.kdl");
     let cfg_good = dir.path().join("app.kdl.known_good");
@@ -167,7 +175,7 @@ fn self_heal_repeated_corruption_storm() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(dir.path(), "storm.bin", b"STABLE-SELF", None);
     let digest = seal_bytes(b"STABLE-SELF").expect("seal");
 
@@ -198,7 +206,7 @@ fn engine_bootstrap_self_heal_restores_artifact() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(
         dir.path(),
         "boot.bin",
@@ -226,7 +234,7 @@ fn engine_explicit_self_heal_api() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(dir.path(), "api.bin", b"API-GOOD", Some(b"API-BAD"));
 
     let engine = Engine::builder()
@@ -290,7 +298,7 @@ fn self_checks_detect_corrupt_then_pass_after_heal() {
     clear_restore_flag();
     clear_fault_history();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(dir.path(), "chk.bin", b"CHECK-GOOD", Some(b"CHECK-BAD"));
     let digest = seal_bytes(b"CHECK-GOOD").expect("seal");
 
@@ -337,7 +345,7 @@ fn self_health_monitors_fail_on_corrupt_image() {
     clear_self_health_monitors();
     clear_fault_history();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(dir.path(), "mon.bin", b"MON-GOOD", Some(b"MON-BAD"));
 
     install_self_health_monitors(SelfCheckConfig {
@@ -393,7 +401,7 @@ fn self_heal_from_env_and_seal_config() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(dir.path(), "env.bin", b"ENV-GOOD", Some(b"ENV-BAD"));
     let cfg_path = dir.path().join("env.kdl");
     let cfg_good = dir.path().join("env.kdl.known_good");
@@ -436,7 +444,7 @@ fn self_heal_from_env_and_seal_config() {
 #[test]
 fn self_heal_missing_known_good_errors() {
     let _lock = guard();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let missing = dir.path().join("nope.known_good");
     let artifact = dir.path().join("x.bin");
     std::fs::write(&artifact, b"x").unwrap();
@@ -455,10 +463,42 @@ fn self_heal_missing_known_good_errors() {
 }
 
 #[test]
+fn self_heal_rejects_config_path_outside_roots_before_hash() {
+    let _lock = guard();
+    clear_integrity_policy();
+    clear_restore_flag();
+
+    let dir = confined_tempdir();
+    let outside = confined_tempdir();
+    let (artifact, good) = write_pair(dir.path(), "cfg_root.bin", b"ROOT-GOOD", Some(b"ROOT-BAD"));
+    let escaped = outside.path().join("escaped.kdl");
+    std::fs::write(&escaped, b"escaped-config").unwrap();
+    let escaped_good = outside.path().join("escaped.kdl.known_good");
+    std::fs::write(&escaped_good, b"escaped-good").unwrap();
+
+    let err = run_self_heal(SelfHealConfig {
+        known_good_path: good,
+        artifact_path: Some(artifact),
+        expected_digest: Some(seal_bytes(b"ROOT-GOOD").expect("seal")),
+        config_path: Some(escaped),
+        expected_config_digest: Some(seal_bytes(b"escaped-good").expect("seal")),
+        reexec_after_image_restore: false,
+        restart_budget: 1,
+        allowed_path_roots: vec![dir.path().to_path_buf()],
+    })
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("escapes allowed_path_roots") || msg.contains("allowed_path"),
+        "{msg}"
+    );
+}
+
+#[test]
 fn self_heal_records_unit_names_in_history_on_mismatch_check() {
     let _lock = guard();
     clear_fault_history();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let (artifact, good) = write_pair(dir.path(), "hist.bin", b"H-GOOD", Some(b"H-BAD"));
     let _ = run_self_checks(SelfCheckConfig {
         known_good_path: good,
@@ -487,7 +527,7 @@ fn self_heal_reexec_loads_restored_image() {
         fixture.display()
     );
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let run = dir.path().join("reexec_run");
     let known = dir.path().join("reexec_run.known_good");
     std::fs::copy(&fixture, &run).expect("copy run image");
@@ -524,6 +564,12 @@ fn self_heal_reexec_loads_restored_image() {
         run_len > 64 * 1024,
         "restored image still looks corrupt/truncated run_len={run_len}"
     );
+    let run_bytes = std::fs::read(&run).expect("read restored run image");
+    let known_bytes = std::fs::read(&known).expect("read known-good after reexec");
+    assert_eq!(
+        run_bytes, known_bytes,
+        "restored artifact and known-good must stay in digest lockstep after resign"
+    );
 }
 
 /// Real-world path: restore + re-exec the supervisor, then keep restarting
@@ -539,7 +585,7 @@ fn self_heal_reexec_then_supervise_subprocesses() {
         fixture.display()
     );
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let run = dir.path().join("reexec_supervise_run");
     let known = dir.path().join("reexec_supervise_run.known_good");
     std::fs::copy(&fixture, &run).expect("copy run image");
@@ -583,5 +629,28 @@ fn self_heal_reexec_then_supervise_subprocesses() {
     assert!(
         run_len > 64 * 1024,
         "restored image still looks corrupt/truncated run_len={run_len}"
+    );
+}
+
+#[test]
+fn unpinned_self_check_matches_running_image() {
+    let _g = guard();
+    cache_running_image_digest();
+    let dir = confined_tempdir();
+    let exe = std::env::current_exe().unwrap();
+    let known = dir.path().join("running.known_good");
+    std::fs::copy(&exe, &known).unwrap();
+    let report = run_self_checks(SelfCheckConfig {
+        known_good_path: known,
+        artifact_path: None,
+        expected_digest: None,
+        config_path: None,
+        expected_config_digest: None,
+        require_nominal_mode: false,
+    })
+    .unwrap();
+    assert!(
+        report.all_ok,
+        "unpinned self-check must accept a known-good copy of the running image: {report:?}"
     );
 }

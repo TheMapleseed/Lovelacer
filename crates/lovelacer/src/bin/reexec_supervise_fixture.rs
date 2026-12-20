@@ -9,9 +9,7 @@
 //! Worker children of phase 2 hit `Engine::enter_worker_if_needed` and exit
 //! after one unit run (AUTH_FD / Windows named-pipe auth).
 
-use lovelacer::{
-    Engine, RunOutcome, SelfHealConfig, TerminalPolicy, register_unit, run_self_heal,
-};
+use lovelacer::{Engine, RunOutcome, SelfHealConfig, TerminalPolicy, register_unit, run_self_heal};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -99,6 +97,7 @@ fn supervise_after_reexec() -> i32 {
 }
 
 fn main() {
+    lovelacer::cache_running_image_digest();
     register_unit(UNIT, reexec_supervise_fail_twice);
     // Worker children (post-reexec supervision) authenticate and run one unit.
     Engine::enter_worker_if_needed();

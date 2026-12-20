@@ -186,8 +186,7 @@ impl EngineBuilder {
                     if needs_confine {
                         // Derive confining roots from exe parent + configured
                         // path parents instead of fail-open unrestricted.
-                        self.config.allowed_path_roots =
-                            derive_builder_path_roots(&self.config)?;
+                        self.config.allowed_path_roots = derive_builder_path_roots(&self.config)?;
                         self.config.allow_unrestricted_paths = false;
                     } else {
                         self.config.allow_unrestricted_paths = true;
@@ -252,6 +251,7 @@ impl Engine {
     /// Path policy is normalized first: empty roots without
     /// [`EngineConfig::allow_unrestricted_paths`] gain exe-parent confinement.
     pub fn from_config(mut config: EngineConfig) -> Result<Self> {
+        crate::integrity::cache_running_image_digest();
         normalize_path_policy(&mut config)?;
         if let Some(known_good) = config.self_heal_known_good.clone() {
             let _ = run_self_heal(SelfHealConfig {
@@ -318,6 +318,7 @@ impl Engine {
 
     /// If this process is a worker child, run the unit and exit.
     pub fn enter_worker_if_needed() {
+        crate::integrity::cache_running_image_digest();
         let _ = try_run_as_worker();
     }
 

@@ -1,6 +1,6 @@
 //! Built-in self-checks for the healer (diagnostics before/after self-heal).
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::fault::Fault;
 use crate::fault_history::{
     FAULT_HISTORY_CAPACITY, RecordFaultParams, clear_fault_history, fault_history_len, record_fault,
@@ -9,7 +9,9 @@ use crate::health::{
     HealthMonitor, HealthMonitorParams, HealthSweepReport, clear_health_monitors,
     register_health_monitor, run_health_monitors,
 };
-use crate::integrity::{IntegrityDigest, digest_file};
+use crate::integrity::{
+    IntegrityDigest, artifact_is_current_exe, current_running_image_digest, digest_file,
+};
 use crate::mode::{SystemMode, current_mode};
 use crate::paths::require_existing_file;
 use crate::self_heal::{SELF_CONFIG_UNIT, SELF_IMAGE_UNIT};
@@ -77,7 +79,7 @@ impl SelfCheckReport {
 fn resolve_artifact(cfg: &SelfCheckConfig) -> Result<PathBuf> {
     match &cfg.artifact_path {
         Some(path) => Ok(path.clone()),
-        None => std::env::current_exe().map_err(Error::Io),
+        None => crate::paths::current_exe_path(),
     }
 }
 
@@ -85,7 +87,19 @@ fn expected_image_digest(cfg: &SelfCheckConfig) -> Result<IntegrityDigest> {
     if let Some(d) = cfg.expected_digest {
         return Ok(d);
     }
-    digest_file(&require_existing_file(&cfg.known_good_path)?)
+    let known = digest_file(&require_existing_file(&cfg.known_good_path)?)?;
+    let artifact = resolve_artifact(cfg)?;
+    if artifact_is_current_exe(&artifact) {
+        let running = current_running_image_digest()?;
+        if known != running {
+            return Err(crate::error::Error::InvalidArgument(format!(
+                "known-good digest does not match the running image: {}",
+                cfg.known_good_path.display()
+            )));
+        }
+        return Ok(running);
+    }
+    Ok(known)
 }
 
 fn config_expected_digest(
@@ -113,6 +127,7 @@ fn config_expected_digest(
 
 /// Run Lovelacer's internal self-checks (image, optional config, mode, history).
 pub fn run_self_checks(cfg: SelfCheckConfig) -> Result<SelfCheckReport> {
+    crate::integrity::cache_running_image_digest();
     let mut report = SelfCheckReport {
         findings: Vec::with_capacity(8),
         all_ok: true,

@@ -143,6 +143,51 @@ fn rejects_root_under_world_writable_ancestor() {
 }
 
 #[test]
+fn rejects_deep_root_under_world_writable_ancestor() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir();
+        let meta = std::fs::metadata(&tmp).expect("temp dir");
+        if meta.permissions().mode() & 0o002 == 0 {
+            return;
+        }
+        let mut nested = tmp.join("lovelacer_deep_evil_root");
+        let _ = std::fs::remove_dir_all(&nested);
+        let mut depth = 0u32;
+        while depth < 70 {
+            nested.push(format!("d{depth}"));
+            depth = depth.saturating_add(1);
+        }
+        std::fs::create_dir_all(&nested).expect("mkdir deep");
+        let mut walk = nested.clone();
+        let mut chmod_steps = 0u32;
+        while chmod_steps < 80 {
+            chmod_steps = chmod_steps.saturating_add(1);
+            if walk == tmp || !walk.starts_with(&tmp) {
+                break;
+            }
+            let mut perms = std::fs::metadata(&walk).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&walk, perms).unwrap();
+            let Some(parent) = walk.parent() else {
+                break;
+            };
+            walk = parent.to_path_buf();
+        }
+        let nested_s = nested.to_string_lossy();
+        let doc = format!("lovelacer {{\n    allowed_path_root \"{nested_s}\"\n}}\n");
+        let err = load_kdl_str(&doc).expect_err("deep subdir of world-writable must fail");
+        let msg = err.to_string();
+        let _ = std::fs::remove_dir_all(tmp.join("lovelacer_deep_evil_root"));
+        assert!(
+            msg.contains("world-writable"),
+            "expected deep ancestor world-writable rejection, got {msg}"
+        );
+    }
+}
+
+#[test]
 fn kdl_rejects_in_process_true() {
     let err = load_kdl_str(
         r#"

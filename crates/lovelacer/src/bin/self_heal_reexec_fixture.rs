@@ -12,6 +12,7 @@ const PHASE_ENV: &str = "LOVELACER_REEXEC_PHASE";
 const PHASE_DONE: &str = "done";
 
 fn main() {
+    lovelacer::cache_running_image_digest();
     if std::env::var(PHASE_ENV).as_deref() == Ok(PHASE_DONE) {
         eprintln!("reexec-ok");
         // SAFETY: fixture exit codes are part of the test contract.

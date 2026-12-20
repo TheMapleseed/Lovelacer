@@ -44,8 +44,14 @@ Subprocess supervisor
    parent-pid binding with a bounded timed read. Soft-fault messages use
    ``LOVELACER_IPC_FD`` (Unix) and are read **after** the child exits.
    Workers are spawned in their own process group for hang SIGTERM/SIGKILL.
+   Unix descendants that leave that group are still reaped from the recorded
+   pid/start-tick set. The worker reports each `fork` child on a notify pipe
+   before that child runs, and the per-spawn environment token remains a
+   second identity check if a descendant clears that token.
    On Windows, worker ``CreateProcess`` uses an explicit HANDLE_LIST so only
-   stderr is inherited from the supervisor.
+   stderr is inherited from the supervisor, and the worker is assigned to a
+   kill-on-close job while still suspended so hang-kill and wait reap
+   descendants with the worker.
 5. Parent maps exit / signal / hang / IPC message to ``Fault``, then heals.
 
 Integrity digests are **SHA-256** (buffers/files larger than 64 MiB error;

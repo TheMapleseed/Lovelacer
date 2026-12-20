@@ -32,7 +32,7 @@ mod ravenscar;
 mod recovery_block;
 mod self_check;
 mod self_heal;
-mod strategy;
+pub(crate) mod strategy;
 mod supervised_task;
 mod unit;
 
@@ -76,9 +76,10 @@ pub use health::{
     clear_health_monitors, health_monitor_count, register_health_monitor, run_health_monitors,
 };
 pub use integrity::{
-    IntegrityDigest, IntegrityPolicy, MAX_INTEGRITY_BYTES, clear_integrity_policy,
-    clear_restore_flag, digest_file, fnv1a64, get_integrity_policy, last_restore_occurred,
-    prepare_digest, restore_from_known_good, set_integrity_policy, verify_artifact,
+    IntegrityDigest, IntegrityPolicy, MAX_INTEGRITY_BYTES, cache_running_image_digest,
+    clear_integrity_policy, clear_restore_flag, digest_file, fnv1a64, get_integrity_policy,
+    last_restore_occurred, prepare_digest, restore_from_known_good, set_integrity_policy,
+    verify_artifact,
 };
 pub use mode::{
     MODE_RESET_CONFIRM, ModeRequest, SystemMode, current_mode, request_mode, reset_mode,
@@ -147,6 +148,12 @@ pub const WORKER_IPC_FD_ENV: &str = "LOVELACER_IPC_FD";
 
 /// Environment variable for the worker auth read FD (Unix).
 pub const WORKER_AUTH_FD_ENV: &str = "LOVELACER_AUTH_FD";
+
+/// Environment variable for the worker descendant-notify write FD (Unix).
+pub const WORKER_NOTIFY_FD_ENV: &str = "LOVELACER_NOTIFY_FD";
+
+/// Maximum Unix IPC fault payload accepted from a worker (1 MiB).
+pub const MAX_IPC_FAULT_BYTES: usize = 1_048_576;
 
 /// Environment variable for the worker auth channel (Windows).
 ///

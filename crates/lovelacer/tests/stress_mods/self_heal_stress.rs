@@ -9,13 +9,21 @@ use std::time::Duration;
 
 use crate::common::stress_guard;
 
+fn confined_tempdir() -> tempfile::TempDir {
+    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("lovelacer-self-heal-tmp");
+    std::fs::create_dir_all(&base).unwrap();
+    tempfile::tempdir_in(base).unwrap()
+}
+
 #[test]
 fn stress_self_heal_on_self_storm() {
     let _g = stress_guard();
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let artifact = dir.path().join("healer.bin");
     let good = dir.path().join("healer.known_good");
     let payload = b"LOVELACER-SELF-STABLE-IMAGE";
@@ -72,7 +80,7 @@ fn stress_bootstrap_engine_self_heal_loop() {
     clear_integrity_policy();
     clear_restore_flag();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let artifact = dir.path().join("boot.bin");
     let good = dir.path().join("boot.good");
     std::fs::write(&good, b"BOOT-OK").unwrap();
@@ -101,7 +109,7 @@ fn stress_self_health_monitor_detect_heal_cycle() {
     let _g = stress_guard();
     clear_self_health_monitors();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = confined_tempdir();
     let artifact = dir.path().join("mon.bin");
     let good = dir.path().join("mon.good");
     std::fs::write(&good, b"MON-OK").unwrap();

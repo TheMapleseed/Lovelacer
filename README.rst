@@ -1,6 +1,11 @@
 Lovelacer
 =========
 
+.. image:: docs/architecture.png
+   :alt: Lovelacer architecture: Rust and C hosts feed the policy engine and heal strategies
+   :align: center
+   :width: 980px
+
 Ada-inspired **configurable self-healing** for **Rust** and **C** hosts
 (Rust edition **2024**). Not an Ada language toolchain or Ada source binding.
 
