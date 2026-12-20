@@ -166,3 +166,8 @@ License
 -------
 
 GNU General Public License v3.0 or later — see ``LICENSE``.
+
+.. image:: Lovelacer.jpeg
+   :alt: Engraving of Ada Lovelace with Analytical Engine diagrams
+   :align: center
+   :width: 640px
